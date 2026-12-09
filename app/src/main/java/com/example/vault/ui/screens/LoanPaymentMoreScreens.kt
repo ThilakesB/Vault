@@ -302,13 +302,13 @@ fun NewLoanScreen(
     val customers by VaultRepository.customers.collectAsState()
     val partnerSummaries = VaultRepository.getPartnerSummaries()
 
-    val preselectedCustomer = preselectedCustomerId?.let { cid -> customers.find { it.id == cid } }
+    val preselectedCustomer = preselectedCustomerId?.let { cid -> customers.find { it.id == cid && !it.archived } }
     var currentStep by remember { mutableIntStateOf(if (preselectedCustomer != null) 3 else 1) }
     var selectedPartnerId by remember {
         mutableStateOf(preselectedCustomer?.partnerId?.ifBlank { null } ?: "")
     }
     var selectedCustomerId by remember {
-        mutableStateOf(preselectedCustomerId ?: "")
+        mutableStateOf(preselectedCustomer?.id ?: "")
     }
     var guardianName by remember { mutableStateOf(preselectedCustomer?.guarantorName ?: "") }
     var guardianPhone by remember { mutableStateOf(preselectedCustomer?.guarantorPhone ?: "") }
@@ -321,14 +321,27 @@ fun NewLoanScreen(
 
     val selectedPartnerSummary = partnerSummaries.find { it.partner.id == selectedPartnerId }
     val partnerCustomers = remember(customers, selectedPartnerId) {
-        customers.filter { it.partnerId == selectedPartnerId }
+        customers.filter { it.partnerId == selectedPartnerId && !it.archived }
     }
     val selectedCustomer = customers.find { it.id == selectedCustomerId }
 
     val principalPaise = MoneyFormatter.rupeesToPaise(principalRupees.toLongOrNull() ?: 0L)
-    val rate = ratePercent.toDoubleOrNull() ?: 0.0
+    val parsedRate = ratePercent.toDoubleOrNull()
+    val rate = parsedRate ?: 0.0
+    val isValidRate = parsedRate != null && parsedRate.isFinite() && parsedRate >= 0.0
     val tenure = tenureMonths.toIntOrNull() ?: 0
-    val totalInterest = FinanceCalculator.totalSimpleInterestPaise(principalPaise, rate, tenure)
+    val previewSchedule = if (principalPaise > 0L && tenure > 0 && isValidRate) {
+        FinanceCalculator.generateSchedule(
+            principalPaise = principalPaise,
+            ratePercentMonthly = rate,
+            tenureMonths = tenure,
+            startDateIso = "2026-12-09",
+            repaymentType = repaymentType
+        )
+    } else {
+        emptyList()
+    }
+    val totalInterest = previewSchedule.sumOf { it.interestDuePaise }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         StitchSubHeader(
@@ -375,7 +388,7 @@ fun NewLoanScreen(
                         )
                     }
                     items(partnerSummaries) { ps ->
-                        val custCount = customers.count { it.partnerId == ps.partner.id }
+                        val custCount = customers.count { it.partnerId == ps.partner.id && !it.archived }
                         StitchCard(
                             Modifier
                                 .fillMaxWidth()
@@ -611,6 +624,7 @@ fun NewLoanScreen(
                                 when {
                                     principalPaise <= 0L -> error = "Enter a valid principal amount."
                                     exceedsBalance -> error = "Principal exceeds ${pName}'s available balance (${MoneyFormatter.formatPaise(avail)})."
+                                    !isValidRate -> error = "Enter a valid non-negative monthly rate."
                                     tenure <= 0 -> error = "Tenure must be at least 1 month."
                                     else -> {
                                         error = null
@@ -685,7 +699,9 @@ fun RecordPaymentScreen(installmentId: String, onBack: () -> Unit, onSaved: () -
     var error by remember { mutableStateOf<String?>(null) }
 
     val amountPaise = MoneyFormatter.rupeesToPaise(amountRupees.toLongOrNull() ?: 0L)
-    val remainingAfter = ((inst?.remainingPaise ?: 0L) - amountPaise).coerceAtLeast(0L)
+    val remainingPaise = inst?.remainingPaise ?: 0L
+    val paymentExceedsBalance = amountPaise > remainingPaise
+    val remainingAfter = if (paymentExceedsBalance) remainingPaise else (remainingPaise - amountPaise).coerceAtLeast(0L)
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         StitchSubHeader(backLabel = "Cancel", metaText = "PAYMENT · P1", onBack = onBack)
@@ -717,16 +733,24 @@ fun RecordPaymentScreen(installmentId: String, onBack: () -> Unit, onSaved: () -
                 ChamferedHeroCard(
                     eyebrow = "REMAINING DUE AFTER SAVE",
                     bigValue = MoneyFormatter.formatPaise(remainingAfter),
-                    subtitle = if (remainingAfter == 0L) "INSTALLMENT FULLY PAID" else "PARTIAL PAYMENT"
+                    subtitle = when {
+                        paymentExceedsBalance -> "PAYMENT EXCEEDS THE REMAINING BALANCE"
+                        remainingAfter == 0L -> "INSTALLMENT FULLY PAID"
+                        else -> "PARTIAL PAYMENT"
+                    }
                 )
             }
             error?.let { item { Text(it, color = StatusRed, fontSize = 14.sp) } }
             item {
                 Button(
                     onClick = {
-                        VaultRepository.recordPayment(installmentId, amountPaise, "2026-12-09", mode, note)
-                            .onSuccess { onSaved() }
-                            .onFailure { error = it.message }
+                        when {
+                            amountPaise <= 0L -> error = "Payment amount must be greater than zero."
+                            amountPaise > remainingPaise -> error = "Payment cannot exceed the remaining balance."
+                            else -> VaultRepository.recordPayment(installmentId, amountPaise, "2026-12-09", mode, note)
+                                .onSuccess { onSaved() }
+                                .onFailure { error = it.message }
+                        }
                     },
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                     shape = RectangleShape

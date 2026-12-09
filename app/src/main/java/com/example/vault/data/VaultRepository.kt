@@ -53,11 +53,14 @@ object VaultRepository {
         val closedLoans = _loans.value.filter { it.status == LoanStatus.CLOSED }
         val overdueInstallments = allInstallments.filter { it.status == InstallmentStatus.OVERDUE }
         val overdueLoanIds = overdueInstallments.map { it.loanId }.toSet()
+        val interestPaidByInstallment = interestPaidByInstallment(allInstallments, _payments.value)
 
-        val interestEarned = _payments.value.filter { !it.reversed }.sumOf { it.amountPaise }
+        val interestEarned = interestPaidByInstallment.values.sum()
         val interestExpected = allInstallments.filter {
             it.status == InstallmentStatus.PENDING || it.status == InstallmentStatus.PARTIAL
-        }.sumOf { it.interestDuePaise }
+        }.sumOf { installment ->
+            (installment.interestDuePaise - (interestPaidByInstallment[installment.id] ?: 0L)).coerceAtLeast(0L)
+        }
         val overdueAmount = overdueInstallments.sumOf { it.remainingPaise }
 
         val dueList = allInstallments.filter {
@@ -84,6 +87,7 @@ object VaultRepository {
         val activeLoans = _loans.value.filter { it.status == LoanStatus.ACTIVE }
         val allLoans = _loans.value
         val allInstallments = _installments.value
+        val interestPaidByInstallment = interestPaidByInstallment(allInstallments, _payments.value)
         val activePartners = _partners.value.filter { includeInactive || it.active }
 
         val holdings = activePartners.associate { partner ->
@@ -102,12 +106,24 @@ object VaultRepository {
                 loan.funding.filter { it.partnerId == partner.id }.sumOf { it.amountPaise }
             }
             val available = (holding - lentOut).coerceAtLeast(0L)
-            val customerCount = _customers.value.count { it.partnerId == partner.id }
+            val customerCount = _customers.value.count { it.partnerId == partner.id && !it.archived }
 
             val partnerLoanIds = partnerAllLoans.map { it.id }.toSet()
             val partnerInsts = allInstallments.filter { it.loanId in partnerLoanIds }
             val overdue = partnerInsts.filter { it.status == InstallmentStatus.OVERDUE }.sumOf { it.remainingPaise }
-            val earned = partnerInsts.filter { it.status == InstallmentStatus.PAID }.sumOf { it.interestDuePaise }
+            val earned = partnerAllLoans.sumOf { loan ->
+                val loanInterestPaid = partnerInsts
+                    .filter { it.loanId == loan.id }
+                    .sumOf { interestPaidByInstallment[it.id] ?: 0L }
+                val partnerFundedPaise = loan.funding
+                    .filter { it.partnerId == partner.id }
+                    .sumOf { it.amountPaise }
+                FinanceCalculator.partnerInterestSharePaise(
+                    interestReceivedPaise = loanInterestPaid,
+                    partnerFundedPaise = partnerFundedPaise,
+                    loanPrincipalPaise = loan.principalPaise
+                )
+            }
 
             PartnerSummary(
                 partner = partner,
@@ -242,7 +258,7 @@ object VaultRepository {
     // --- Customer CRUD ---
 
     fun getCustomersForPartner(partnerId: String): List<Customer> {
-        return _customers.value.filter { it.partnerId == partnerId }
+        return _customers.value.filter { it.partnerId == partnerId && !it.archived }
     }
 
     fun addCustomer(
@@ -293,25 +309,36 @@ object VaultRepository {
         return Result.success(Unit)
     }
 
-    fun deleteCustomer(customerId: String, forceDeleteLoans: Boolean = false): Result<Unit> {
+    fun deleteCustomer(customerId: String): Result<Unit> {
         val existing = _customers.value.find { it.id == customerId }
             ?: return Result.failure(IllegalArgumentException("Customer not found"))
-        val custLoans = _loans.value.filter { it.customerId == customerId }
-        val hasActiveLoans = custLoans.any { it.status == LoanStatus.ACTIVE }
-        if (hasActiveLoans && !forceDeleteLoans) {
-            return Result.failure(
-                IllegalArgumentException("${existing.name} has ${custLoans.count { it.status == LoanStatus.ACTIVE }} active loan(s).")
-            )
-        }
-        val custLoanIds = custLoans.map { it.id }.toSet()
-        if (custLoanIds.isNotEmpty()) {
-            val custInstIds = _installments.value.filter { it.loanId in custLoanIds }.map { it.id }.toSet()
-            _payments.value = _payments.value.filterNot { it.installmentId in custInstIds }
-            _installments.value = _installments.value.filterNot { it.loanId in custLoanIds }
-            _loans.value = _loans.value.filterNot { it.id in custLoanIds }
+        if (_loans.value.any { it.customerId == customerId }) {
+            return Result.failure(IllegalArgumentException("Customer has loan history. Archive the customer to retain its records."))
         }
         _customers.value = _customers.value.filterNot { it.id == customerId }
-        logAudit("customer", customerId, "delete", "name=${existing.name}", "deleted(force=$forceDeleteLoans)")
+        logAudit("customer", customerId, "delete", "name=${existing.name}", "deleted")
+        return Result.success(Unit)
+    }
+
+    fun archiveCustomer(customerId: String): Result<Unit> {
+        val existing = _customers.value.find { it.id == customerId }
+            ?: return Result.failure(IllegalArgumentException("Customer not found"))
+        if (existing.archived) return Result.success(Unit)
+        _customers.value = _customers.value.map {
+            if (it.id == customerId) it.copy(archived = true) else it
+        }
+        logAudit("customer", customerId, "archive", "name=${existing.name}", "archived")
+        return Result.success(Unit)
+    }
+
+    fun restoreCustomer(customerId: String): Result<Unit> {
+        val existing = _customers.value.find { it.id == customerId }
+            ?: return Result.failure(IllegalArgumentException("Customer not found"))
+        if (!existing.archived) return Result.success(Unit)
+        _customers.value = _customers.value.map {
+            if (it.id == customerId) it.copy(archived = false) else it
+        }
+        logAudit("customer", customerId, "restore", "name=${existing.name}", "active")
         return Result.success(Unit)
     }
 
@@ -355,7 +382,13 @@ object VaultRepository {
         guardianRelation: String = ""
     ): Result<Loan> {
         if (customerId.isBlank()) return Result.failure(IllegalArgumentException("Please select a customer"))
+        val customer = _customers.value.find { it.id == customerId }
+            ?: return Result.failure(IllegalArgumentException("Customer not found"))
+        if (customer.archived) return Result.failure(IllegalArgumentException("Restore this archived customer before creating a loan"))
         if (funding.isEmpty()) return Result.failure(IllegalArgumentException("Please select at least one funding partner"))
+        if (!ratePercentMonthly.isFinite() || ratePercentMonthly < 0.0) {
+            return Result.failure(IllegalArgumentException("Monthly interest rate must be a finite, non-negative value"))
+        }
         if (tenureMonths <= 0) return Result.failure(IllegalArgumentException("Tenure must be at least 1 month"))
 
         val principalPaise = funding.sumOf { it.amountPaise }
@@ -423,6 +456,9 @@ object VaultRepository {
     ): Result<Unit> {
         val existing = _loans.value.find { it.id == loanId }
             ?: return Result.failure(IllegalArgumentException("Loan not found"))
+        if (!ratePercentMonthly.isFinite() || ratePercentMonthly < 0.0) {
+            return Result.failure(IllegalArgumentException("Monthly interest rate must be a finite, non-negative value"))
+        }
         if (tenureMonths <= 0) return Result.failure(IllegalArgumentException("Tenure must be at least 1 month"))
         val loanInstIds = _installments.value.filter { it.loanId == loanId }.map { it.id }.toSet()
         val hasActivePayments = _payments.value.any { it.installmentId in loanInstIds && !it.reversed }
@@ -499,6 +535,9 @@ object VaultRepository {
         }
         val inst = _installments.value.find { it.id == installmentId }
             ?: return Result.failure(IllegalArgumentException("Installment not found"))
+        if (amountPaise > inst.remainingPaise) {
+            return Result.failure(IllegalArgumentException("Payment cannot exceed the remaining installment balance"))
+        }
 
         val payId = "pay-${UUID.randomUUID().toString().take(8)}"
         val payment = Payment(payId, installmentId, paidOn, amountPaise, mode, note.trim(), reversed = false)
@@ -555,6 +594,24 @@ object VaultRepository {
             timestamp = "2026-12-09 17:15"
         )
         _auditLogs.value = listOf(entry) + _auditLogs.value
+    }
+
+    private fun interestPaidByInstallment(
+        installments: List<Installment>,
+        payments: List<Payment>
+    ): Map<String, Long> {
+        val paidByInstallment = payments
+            .asSequence()
+            .filterNot { it.reversed }
+            .groupBy { it.installmentId }
+            .mapValues { (_, installmentPayments) -> installmentPayments.sumOf { it.amountPaise } }
+
+        return installments.associate { installment ->
+            installment.id to minOf(
+                installment.interestDuePaise.coerceAtLeast(0L),
+                paidByInstallment[installment.id] ?: 0L
+            )
+        }
     }
 
     private fun seedPartners() = listOf(

@@ -180,7 +180,9 @@ fun PartnerProfileScreen(
 
     val partnerLoans = loans.filter { l -> l.funding.any { it.partnerId == partnerId } }
     val fundedCustomerIds = partnerLoans.map { it.customerId }.toSet()
-    val partnerCustomers = customers.filter { it.partnerId == partnerId || it.id in fundedCustomerIds }
+    val partnerCustomers = customers.filter {
+        !it.archived && (it.partnerId == partnerId || it.id in fundedCustomerIds)
+    }
     val partnerTxs = txs.filter { it.partnerId == partnerId }
     val initials = summary.partner.name.split(" ").mapNotNull { it.firstOrNull()?.uppercaseChar() }.take(2).joinToString("")
     val lentPct = if (summary.holdingPaise > 0) (summary.lentOutPaise.toDouble() / summary.holdingPaise.toDouble()) else 0.0

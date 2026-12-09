@@ -27,7 +27,7 @@ import com.example.vault.domain.MoneyFormatter
 import com.example.vault.ui.components.*
 import com.example.vault.ui.theme.*
 
-private enum class CustomerFilter { ALL, ACTIVE, OVERDUE }
+private enum class CustomerFilter { ALL, ACTIVE, OVERDUE, ARCHIVED }
 
 @Composable
 fun CustomerListScreen(
@@ -42,12 +42,15 @@ fun CustomerListScreen(
 
     var search by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(CustomerFilter.ALL) }
-    var pendingDeleteCustomerId by remember { mutableStateOf<String?>(null) }
+    var pendingArchiveCustomerId by remember { mutableStateOf<String?>(null) }
+    var customerActionError by remember { mutableStateOf<String?>(null) }
 
     val filtered = remember(customers, loans, installments, search, filter) {
         customers.filter { c ->
             val matchesSearch = c.name.contains(search, ignoreCase = true) || c.phone.contains(search)
             if (!matchesSearch) return@filter false
+            if (filter == CustomerFilter.ARCHIVED) return@filter c.archived
+            if (c.archived) return@filter false
             val custLoans = loans.filter { it.customerId == c.id }
             val hasOverdue = installments.any { inst -> custLoans.any { it.id == inst.loanId } && inst.status == InstallmentStatus.OVERDUE }
             val hasActive = custLoans.any { it.status == LoanStatus.ACTIVE }
@@ -55,6 +58,7 @@ fun CustomerListScreen(
                 CustomerFilter.ALL -> true
                 CustomerFilter.ACTIVE -> hasActive
                 CustomerFilter.OVERDUE -> hasOverdue
+                CustomerFilter.ARCHIVED -> false
             }
         }
     }
@@ -69,7 +73,7 @@ fun CustomerListScreen(
         ) {
             item {
                 StitchPageHeader(
-                    eyebrow = "${customers.size} BORROWERS",
+                    eyebrow = "${customers.count { !it.archived }} ACTIVE BORROWERS",
                     title = "Customers",
                     actionLabel = "Add",
                     actionIcon = Icons.Default.Add,
@@ -129,8 +133,17 @@ fun CustomerListScreen(
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("${MoneyFormatter.formatPaise(outstanding)} →", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                            IconButton(onClick = { pendingDeleteCustomerId = cust.id }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete ${cust.name}", tint = StatusRed, modifier = Modifier.size(18.dp))
+                            if (cust.archived) {
+                                TextButton(
+                                    onClick = {
+                                        VaultRepository.restoreCustomer(cust.id)
+                                            .onFailure { customerActionError = it.message }
+                                    }
+                                ) { Text("RESTORE") }
+                            } else {
+                                IconButton(onClick = { pendingArchiveCustomerId = cust.id }) {
+                                    Icon(Icons.Default.Archive, contentDescription = "Archive ${cust.name}", tint = StatusRed, modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
                     }
@@ -139,19 +152,19 @@ fun CustomerListScreen(
         }
     }
 
-    pendingDeleteCustomerId?.let { targetId ->
+    pendingArchiveCustomerId?.let { targetId ->
         val targetCust = customers.find { it.id == targetId }
         val activeCount = loans.count { it.customerId == targetId && it.status == LoanStatus.ACTIVE }
         if (targetCust != null) {
             AlertDialog(
-                onDismissRequest = { pendingDeleteCustomerId = null },
+                onDismissRequest = { pendingArchiveCustomerId = null },
                 shape = RectangleShape,
-                title = { Text("Delete Customer?") },
+                title = { Text("Archive Customer?") },
                 text = {
                     if (activeCount > 0) {
-                        Text("${targetCust.name} has $activeCount active loan(s). Deleting will also remove those loans and restore the partner's balance.")
+                        Text("${targetCust.name} has $activeCount active loan(s). Archiving hides the customer from active lists, but keeps all loans and payments. The partner's funds remain lent out.")
                     } else {
-                        Text("Remove ${targetCust.name} from customers? This action is recorded in the Audit Log.")
+                        Text("Hide ${targetCust.name} from active customer lists? All loan and payment history will be retained.")
                     }
                 },
                 confirmButton = {
@@ -159,14 +172,26 @@ fun CustomerListScreen(
                         shape = RectangleShape,
                         colors = ButtonDefaults.buttonColors(containerColor = StatusRed),
                         onClick = {
-                            VaultRepository.deleteCustomer(targetId, forceDeleteLoans = activeCount > 0)
-                            pendingDeleteCustomerId = null
+                            VaultRepository.archiveCustomer(targetId)
+                                .onFailure { customerActionError = it.message }
+                            pendingArchiveCustomerId = null
                         }
-                    ) { Text(if (activeCount > 0) "DELETE ALL" else "DELETE") }
+                    ) { Text("ARCHIVE") }
                 },
-                dismissButton = { TextButton(onClick = { pendingDeleteCustomerId = null }) { Text("CANCEL") } }
+                dismissButton = { TextButton(onClick = { pendingArchiveCustomerId = null }) { Text("CANCEL") } }
             )
         }
+    }
+
+    customerActionError?.let { message ->
+        AlertDialog(
+            onDismissRequest = { customerActionError = null },
+            title = { Text("Action Failed") },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = { customerActionError = null }) { Text("OK") }
+            }
+        )
     }
 }
 
@@ -213,12 +238,16 @@ fun CustomerProfileScreen(
             metaText = "BORROWER · P1",
             onBack = onBack,
             trailingAction = {
-                Row {
-                    IconButton(onClick = { onEditCustomer(customerId) }) {
-                        Icon(Icons.Default.Edit, contentDescription = "Edit Customer")
-                    }
-                    IconButton(onClick = { showDeleteConfirm = true }) {
-                        Icon(Icons.Default.Delete, contentDescription = "Delete Customer", tint = StatusRed)
+                if (customer.archived) {
+                    Text("ARCHIVED", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = StatusRed)
+                } else {
+                    Row {
+                        IconButton(onClick = { onEditCustomer(customerId) }) {
+                            Icon(Icons.Default.Edit, contentDescription = "Edit Customer")
+                        }
+                        IconButton(onClick = { showDeleteConfirm = true }) {
+                            Icon(Icons.Default.Archive, contentDescription = "Archive Customer", tint = StatusRed)
+                        }
                     }
                 }
             }
@@ -264,8 +293,12 @@ fun CustomerProfileScreen(
             // Actions
             item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { onNewLoanForCustomer(customerId) }, shape = RectangleShape, modifier = Modifier.weight(1f).height(48.dp)) {
-                        Text("NEW LOAN", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    if (!customer.archived) {
+                        Button(onClick = { onNewLoanForCustomer(customerId) }, shape = RectangleShape, modifier = Modifier.weight(1f).height(48.dp)) {
+                            Text("NEW LOAN", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        Text("Archived customers cannot receive new loans.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Button(
                         onClick = { openPhoneDialer(context, customer.phone) },
@@ -353,12 +386,12 @@ fun CustomerProfileScreen(
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             shape = RectangleShape,
-            title = { Text("Delete Customer?") },
+            title = { Text("Archive Customer?") },
             text = {
                 if (activeCount > 0) {
-                    Text("${customer.name} currently has $activeCount active loan(s). Deleting this customer will also delete those loan records and restore the partner's available balance. This is logged in the Audit Log.")
+                    Text("${customer.name} has $activeCount active loan(s). Archiving hides this customer from active lists but retains all loans and payments. The partner's funds remain lent out.")
                 } else {
-                    Text("This removes ${customer.name} and records the deletion in the Audit Log.")
+                    Text("This hides ${customer.name} from active customer lists while retaining all loan and payment history.")
                 }
             },
             confirmButton = {
@@ -366,11 +399,11 @@ fun CustomerProfileScreen(
                     shape = RectangleShape,
                     colors = ButtonDefaults.buttonColors(containerColor = StatusRed),
                     onClick = {
-                        VaultRepository.deleteCustomer(customerId, forceDeleteLoans = activeCount > 0)
+                        VaultRepository.archiveCustomer(customerId)
                             .onSuccess { showDeleteConfirm = false; onBack() }
                             .onFailure { showDeleteConfirm = false; deleteError = it.message }
                     }
-                ) { Text(if (activeCount > 0) "DELETE CUSTOMER & LOANS" else "DELETE") }
+                ) { Text("ARCHIVE") }
             },
             dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("CANCEL") } }
         )

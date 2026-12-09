@@ -3,6 +3,7 @@ package com.example.vault.domain
 import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.roundToLong
+import kotlin.math.pow
 
 /**
  * All monetary values are stored as integer paise (1 INR = 100 paise).
@@ -173,8 +174,11 @@ object FinanceCalculator {
         require(principalPaise > 0L) { "Principal must be positive" }
         require(tenureMonths > 0) { "Tenure must be at least 1 month" }
 
+        require(ratePercentMonthly.isFinite() && ratePercentMonthly >= 0.0) {
+            "Monthly interest rate must be a finite, non-negative value"
+        }
+
         val schedule = mutableListOf<ScheduledInstallment>()
-        val totalInterest = totalSimpleInterestPaise(principalPaise, ratePercentMonthly, tenureMonths)
 
         when (repaymentType) {
             RepaymentType.MONTHLY_INTEREST_PRINCIPAL_END -> {
@@ -193,23 +197,35 @@ object FinanceCalculator {
                 }
             }
             RepaymentType.EMI -> {
-                val totalPayable = principalPaise + totalInterest
-                val baseInstallment = totalPayable / tenureMonths
-                val remainder = totalPayable % tenureMonths
-                val basePrincipal = principalPaise / tenureMonths
-                val principalRemainder = principalPaise % tenureMonths
+                val monthlyRate = ratePercentMonthly / 100.0
+                val regularInstallment = if (monthlyRate == 0.0) {
+                    (principalPaise / tenureMonths).toDouble()
+                } else {
+                    val discountFactor = (1.0 + monthlyRate).pow(-tenureMonths)
+                    (principalPaise.toDouble() * monthlyRate) / (1.0 - discountFactor)
+                }
+                require(regularInstallment.isFinite() && regularInstallment <= Long.MAX_VALUE.toDouble()) {
+                    "Calculated EMI is outside the supported amount range"
+                }
+                val regularInstallmentPaise = regularInstallment.roundToLong()
+                var outstandingPrincipalPaise = principalPaise
 
                 for (i in 1..tenureMonths) {
                     val isLast = i == tenureMonths
-                    val instTotal = baseInstallment + if (isLast) remainder else 0L
-                    val instPrincipal = basePrincipal + if (isLast) principalRemainder else 0L
-                    val instInterest = instTotal - instPrincipal
+                    val interestDue = (outstandingPrincipalPaise.toDouble() * monthlyRate).roundToLong()
+                        .coerceIn(0L, outstandingPrincipalPaise)
+                    val principalDue = if (isLast) {
+                        outstandingPrincipalPaise
+                    } else {
+                        (regularInstallmentPaise - interestDue).coerceIn(0L, outstandingPrincipalPaise)
+                    }
+                    outstandingPrincipalPaise -= principalDue
                     schedule.add(
                         ScheduledInstallment(
                             installmentNo = i,
                             dueDateIso = addMonthsIso(startDateIso, i),
-                            principalDuePaise = instPrincipal,
-                            interestDuePaise = instInterest
+                            principalDuePaise = principalDue,
+                            interestDuePaise = interestDue
                         )
                     )
                 }

@@ -45,7 +45,7 @@ class FinanceCalculationsTest {
     }
 
     @Test
-    fun `EMI schedule sums exactly to principal plus interest`() {
+    fun `EMI uses reducing balance interest and reconciles the final principal`() {
         val principal = MoneyFormatter.rupeesToPaise(100_000L)
         val schedule = FinanceCalculator.generateSchedule(
             principalPaise = principal,
@@ -55,11 +55,21 @@ class FinanceCalculationsTest {
             repaymentType = RepaymentType.EMI
         )
         assertEquals(12, schedule.size)
+        assertEquals(200_000L, schedule.first().interestDuePaise)
+        assertEquals(745_596L, schedule.first().principalDuePaise)
+        assertTrue(schedule[1].interestDuePaise < schedule.first().interestDuePaise)
         assertEquals(principal, schedule.sumOf { it.principalDuePaise })
-        assertEquals(
-            FinanceCalculator.totalSimpleInterestPaise(principal, 2.0, 12),
-            schedule.sumOf { it.interestDuePaise }
+        assertTrue(schedule.sumOf { it.interestDuePaise } < FinanceCalculator.totalSimpleInterestPaise(principal, 2.0, 12))
+
+        val zeroRateSchedule = FinanceCalculator.generateSchedule(
+            principalPaise = principal,
+            ratePercentMonthly = 0.0,
+            tenureMonths = 12,
+            startDateIso = "2026-01-15",
+            repaymentType = RepaymentType.EMI
         )
+        assertEquals(0L, zeroRateSchedule.sumOf { it.interestDuePaise })
+        assertEquals(principal, zeroRateSchedule.sumOf { it.principalDuePaise })
     }
 
     @Test
@@ -120,13 +130,94 @@ class FinanceCalculationsTest {
 
         assertTrue(VaultRepository.deleteCustomer(customer.id).isSuccess)
 
-        // Force delete customer with active loan cleans up loan & restores partner available balance
-        val activeLoanCust = VaultRepository.addCustomer(partner.id, "Active Loan Cust", "9876511111", "Salem", "", "")
-        val activeLoan = VaultRepository.createLoan(activeLoanCust.id, partner.id, 1_000_000L, 2.0, 5, "2026-12-09", RepaymentType.EMI).getOrThrow()
-        assertTrue(VaultRepository.deleteCustomer(activeLoanCust.id, forceDeleteLoans = false).isFailure)
-        assertTrue(VaultRepository.deleteCustomer(activeLoanCust.id, forceDeleteLoans = true).isSuccess)
-        assertTrue(VaultRepository.loans.value.none { it.id == activeLoan.id })
+        assertTrue(VaultRepository.deletePartner(partner.id).isSuccess)
+    }
 
+    @Test
+    fun `overpayment is rejected without changing installment or payment history`() {
+        val installment = VaultRepository.installments.value.first { it.remainingPaise > 0L }
+        val paidBefore = installment.paidPaise
+        val paymentCountBefore = VaultRepository.payments.value.size
+
+        val result = VaultRepository.recordPayment(
+            installmentId = installment.id,
+            amountPaise = installment.remainingPaise + 1L,
+            paidOn = "2026-12-09",
+            mode = com.example.vault.domain.PaymentMode.UPI,
+            note = "Overpayment regression test"
+        )
+
+        assertTrue(result.isFailure)
+        assertEquals(paidBefore, VaultRepository.installments.value.first { it.id == installment.id }.paidPaise)
+        assertEquals(paymentCountBefore, VaultRepository.payments.value.size)
+    }
+
+    @Test
+    fun `archiving customer retains loan history and counts collected interest only`() {
+        val partner = VaultRepository.addPartner(
+            "Archive Test Partner",
+            "9999911111",
+            "Salem",
+            initialContributionPaise = MoneyFormatter.rupeesToPaise(50_000L)
+        )
+        val customer = VaultRepository.addCustomer(partner.id, "Archive Test Customer", "9999922222", "Salem", "", "")
+        val loan = VaultRepository.createLoan(
+            customerId = customer.id,
+            partnerId = partner.id,
+            principalPaise = MoneyFormatter.rupeesToPaise(10_000L),
+            ratePercentMonthly = 2.0,
+            tenureMonths = 5,
+            startDate = "2026-12-09",
+            repaymentType = RepaymentType.EMI
+        ).getOrThrow()
+        val installment = VaultRepository.installments.value.first { it.loanId == loan.id }
+        val interestBefore = VaultRepository.getDashboardSummary().interestEarnedPaise
+        val payment = VaultRepository.recordPayment(
+            installment.id,
+            installment.totalDuePaise,
+            "2026-12-09",
+            com.example.vault.domain.PaymentMode.UPI,
+            "Interest accounting regression test"
+        ).getOrThrow()
+
+        assertEquals(
+            interestBefore + installment.interestDuePaise,
+            VaultRepository.getDashboardSummary().interestEarnedPaise
+        )
+        assertEquals(
+            installment.interestDuePaise,
+            VaultRepository.getPartnerSummaries().first { it.partner.id == partner.id }.interestEarnedPaise
+        )
+
+        val availableBeforeArchive = VaultRepository.getPartnerSummaries()
+            .first { it.partner.id == partner.id }.availableBalancePaise
+        assertTrue(VaultRepository.archiveCustomer(customer.id).isSuccess)
+        assertTrue(VaultRepository.customers.value.first { it.id == customer.id }.archived)
+        assertTrue(VaultRepository.getCustomersForPartner(partner.id).none { it.id == customer.id })
+        assertTrue(VaultRepository.loans.value.any { it.id == loan.id })
+        assertTrue(VaultRepository.installments.value.any { it.id == installment.id })
+        assertTrue(VaultRepository.payments.value.any { it.id == payment.id })
+        assertEquals(
+            availableBeforeArchive,
+            VaultRepository.getPartnerSummaries().first { it.partner.id == partner.id }.availableBalancePaise
+        )
+        assertTrue(
+            VaultRepository.createLoan(
+                customer.id,
+                partner.id,
+                MoneyFormatter.rupeesToPaise(1_000L),
+                2.0,
+                5,
+                "2026-12-09",
+                RepaymentType.EMI
+            ).isFailure
+        )
+
+        assertTrue(VaultRepository.restoreCustomer(customer.id).isSuccess)
+        assertTrue(VaultRepository.getCustomersForPartner(partner.id).any { it.id == customer.id })
+        VaultRepository.reversePayment(payment.id)
+        assertTrue(VaultRepository.deleteLoan(loan.id).isSuccess)
+        assertTrue(VaultRepository.deleteCustomer(customer.id).isSuccess)
         assertTrue(VaultRepository.deletePartner(partner.id).isSuccess)
     }
 

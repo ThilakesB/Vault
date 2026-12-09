@@ -14,7 +14,7 @@ import java.util.UUID
 
 /**
  * In-memory reactive repository for Phase 1 MVP & Pilot.
- * Mirrors the exact PostgreSQL schema and FastAPI business rules.
+ * Provides full CRUD for Partners, Customers, Loans, and Payments with audit logging.
  */
 object VaultRepository {
 
@@ -55,13 +55,14 @@ object VaultRepository {
         val overdueLoanIds = overdueInstallments.map { it.loanId }.toSet()
 
         val interestEarned = _payments.value.filter { !it.reversed }.sumOf { it.amountPaise }
-        val interestExpected = allInstallments.filter { it.status == InstallmentStatus.PENDING || it.status == InstallmentStatus.PARTIAL }
-            .sumOf { it.interestDuePaise }
+        val interestExpected = allInstallments.filter {
+            it.status == InstallmentStatus.PENDING || it.status == InstallmentStatus.PARTIAL
+        }.sumOf { it.interestDuePaise }
         val overdueAmount = overdueInstallments.sumOf { it.remainingPaise }
 
         val dueList = allInstallments.filter {
             it.status == InstallmentStatus.OVERDUE || it.status == InstallmentStatus.PENDING || it.status == InstallmentStatus.PARTIAL
-        }.take(10)
+        }.sortedBy { it.dueDate }
 
         return DashboardSummary(
             totalPoolPaise = totalPool,
@@ -78,30 +79,35 @@ object VaultRepository {
         )
     }
 
-    fun getPartnerSummaries(): List<PartnerSummary> {
+    fun getPartnerSummaries(includeInactive: Boolean = false): List<PartnerSummary> {
         val txs = _partnerTransactions.value
         val activeLoans = _loans.value.filter { it.status == LoanStatus.ACTIVE }
+        val allLoans = _loans.value
         val allInstallments = _installments.value
+        val activePartners = _partners.value.filter { includeInactive || it.active }
 
-        val holdings = _partners.value.associate { partner ->
+        val holdings = activePartners.associate { partner ->
             val pTxs = txs.filter { it.partnerId == partner.id }
             val contrib = pTxs.filter { it.type == PartnerTxType.CONTRIBUTION }.sumOf { it.amountPaise }
             val withdraw = pTxs.filter { it.type == PartnerTxType.WITHDRAWAL }.sumOf { it.amountPaise }
-            partner.id to (contrib - withdraw)
+            partner.id to (contrib - withdraw).coerceAtLeast(0L)
         }
         val totalPool = holdings.values.sum().coerceAtLeast(1L)
 
-        return _partners.value.map { partner ->
+        return activePartners.map { partner ->
             val holding = holdings[partner.id] ?: 0L
-            val partnerLoans = activeLoans.filter { loan -> loan.funding.any { it.partnerId == partner.id } }
-            val lentOut = partnerLoans.sumOf { loan ->
+            val partnerActiveLoans = activeLoans.filter { loan -> loan.funding.any { it.partnerId == partner.id } }
+            val partnerAllLoans = allLoans.filter { loan -> loan.funding.any { it.partnerId == partner.id } }
+            val lentOut = partnerActiveLoans.sumOf { loan ->
                 loan.funding.filter { it.partnerId == partner.id }.sumOf { it.amountPaise }
             }
             val available = (holding - lentOut).coerceAtLeast(0L)
-            val customerCount = partnerLoans.map { it.customerId }.distinct().size
-            val overdue = allInstallments.filter { inst ->
-                inst.status == InstallmentStatus.OVERDUE && partnerLoans.any { it.id == inst.loanId }
-            }.sumOf { it.remainingPaise }
+            val customerCount = _customers.value.count { it.partnerId == partner.id }
+
+            val partnerLoanIds = partnerAllLoans.map { it.id }.toSet()
+            val partnerInsts = allInstallments.filter { it.loanId in partnerLoanIds }
+            val overdue = partnerInsts.filter { it.status == InstallmentStatus.OVERDUE }.sumOf { it.remainingPaise }
+            val earned = partnerInsts.filter { it.status == InstallmentStatus.PAID }.sumOf { it.interestDuePaise }
 
             PartnerSummary(
                 partner = partner,
@@ -110,21 +116,81 @@ object VaultRepository {
                 lentOutPaise = lentOut,
                 availableBalancePaise = available,
                 customerCount = customerCount,
-                interestEarnedPaise = 0L,
+                interestEarnedPaise = earned,
                 overduePaise = overdue
             )
         }
     }
 
-    fun addPartner(name: String, phone: String, address: String, initialContributionPaise: Long) {
+    // --- Partner CRUD ---
+
+    fun addPartner(
+        name: String,
+        phone: String,
+        address: String,
+        joinedOn: String = "2026-12-09",
+        notes: String = "",
+        initialContributionPaise: Long = 0L
+    ): Partner {
         val id = "p-${UUID.randomUUID().toString().take(8)}"
-        val partner = Partner(id = id, name = name, phone = phone, address = address, joinedOn = "2026-12-09")
+        val partner = Partner(
+            id = id,
+            name = name.trim(),
+            phone = phone.trim(),
+            address = address.trim(),
+            joinedOn = joinedOn.ifBlank { "2026-12-09" },
+            active = true,
+            notes = notes.trim()
+        )
         _partners.value = _partners.value + partner
-        logAudit("partner", id, "create", null, "name=$name")
+        logAudit("partner", id, "create", null, "name=${partner.name}")
 
         if (initialContributionPaise > 0L) {
-            recordPartnerTransaction(id, PartnerTxType.CONTRIBUTION, initialContributionPaise, "2026-12-09", "Initial contribution")
+            recordPartnerTransaction(
+                partnerId = id,
+                type = PartnerTxType.CONTRIBUTION,
+                amountPaise = initialContributionPaise,
+                date = partner.joinedOn,
+                note = "Initial contribution"
+            )
         }
+        return partner
+    }
+
+    fun updatePartner(
+        partnerId: String,
+        name: String,
+        phone: String,
+        address: String,
+        joinedOn: String,
+        notes: String
+    ): Result<Unit> {
+        val existing = _partners.value.find { it.id == partnerId }
+            ?: return Result.failure(IllegalArgumentException("Partner not found"))
+        val updated = existing.copy(
+            name = name.trim(),
+            phone = phone.trim(),
+            address = address.trim(),
+            joinedOn = joinedOn.ifBlank { existing.joinedOn },
+            notes = notes.trim()
+        )
+        _partners.value = _partners.value.map { if (it.id == partnerId) updated else it }
+        logAudit("partner", partnerId, "update", "name=${existing.name},phone=${existing.phone}", "name=${updated.name},phone=${updated.phone}")
+        return Result.success(Unit)
+    }
+
+    fun deletePartner(partnerId: String): Result<Unit> {
+        val existing = _partners.value.find { it.id == partnerId }
+            ?: return Result.failure(IllegalArgumentException("Partner not found"))
+        val hasActiveLoans = _loans.value.any { loan ->
+            loan.status == LoanStatus.ACTIVE && loan.funding.any { it.partnerId == partnerId }
+        }
+        if (hasActiveLoans) {
+            return Result.failure(IllegalArgumentException("Cannot delete partner with active loans. Close active loans first."))
+        }
+        _partners.value = _partners.value.filterNot { it.id == partnerId }
+        logAudit("partner", partnerId, "delete", "name=${existing.name}", "deleted")
+        return Result.success(Unit)
     }
 
     fun recordPartnerTransaction(
@@ -134,26 +200,112 @@ object VaultRepository {
         date: String,
         note: String
     ): Result<Unit> {
+        if (amountPaise <= 0L) {
+            return Result.failure(IllegalArgumentException("Amount must be greater than zero"))
+        }
         if (type == PartnerTxType.WITHDRAWAL) {
             val summary = getPartnerSummaries().find { it.partner.id == partnerId }
                 ?: return Result.failure(IllegalArgumentException("Partner not found"))
             if (amountPaise > summary.availableBalancePaise) {
-                return Result.failure(IllegalArgumentException("Withdrawal exceeds available balance (${MoneyFormatter.formatPaise(summary.availableBalancePaise)})"))
+                return Result.failure(
+                    IllegalArgumentException(
+                        "Withdrawal exceeds available balance (${MoneyFormatter.formatPaise(summary.availableBalancePaise)})"
+                    )
+                )
             }
         }
         val txId = "ptx-${UUID.randomUUID().toString().take(8)}"
-        val tx = PartnerTransaction(txId, partnerId, type, amountPaise, date, note)
-        _partnerTransactions.value = _partnerTransactions.value + tx
+        val tx = PartnerTransaction(txId, partnerId, type, amountPaise, date, note.trim())
+        _partnerTransactions.value = listOf(tx) + _partnerTransactions.value
         logAudit("partner_transaction", txId, "create", null, "type=$type,amount=$amountPaise")
         return Result.success(Unit)
     }
 
-    fun addCustomer(name: String, phone: String, address: String, guarantorName: String) {
-        val id = "c-${UUID.randomUUID().toString().take(8)}"
-        val customer = Customer(id = id, name = name, phone = phone, address = address, guarantorName = guarantorName)
-        _customers.value = _customers.value + customer
-        logAudit("customer", id, "create", null, "name=$name")
+    fun deletePartnerTransaction(txId: String): Result<Unit> {
+        val tx = _partnerTransactions.value.find { it.id == txId }
+            ?: return Result.failure(IllegalArgumentException("Transaction not found"))
+        if (tx.type == PartnerTxType.CONTRIBUTION) {
+            val summary = getPartnerSummaries().find { it.partner.id == tx.partnerId }
+            if (summary != null && tx.amountPaise > summary.availableBalancePaise) {
+                return Result.failure(
+                    IllegalArgumentException(
+                        "Cannot remove contribution: funds are currently lent out (available ${MoneyFormatter.formatPaise(summary.availableBalancePaise)})."
+                    )
+                )
+            }
+        }
+        _partnerTransactions.value = _partnerTransactions.value.filterNot { it.id == txId }
+        logAudit("partner_transaction", txId, "delete", "type=${tx.type},amount=${tx.amountPaise}", "deleted")
+        return Result.success(Unit)
     }
+
+    // --- Customer CRUD ---
+
+    fun getCustomersForPartner(partnerId: String): List<Customer> {
+        return _customers.value.filter { it.partnerId == partnerId }
+    }
+
+    fun addCustomer(
+        partnerId: String,
+        name: String,
+        phone: String,
+        address: String,
+        guarantorName: String,
+        guarantorPhone: String
+    ): Customer {
+        val id = "c-${UUID.randomUUID().toString().take(8)}"
+        val customer = Customer(
+            id = id,
+            partnerId = partnerId,
+            name = name.trim(),
+            phone = phone.trim(),
+            address = address.trim(),
+            guarantorName = guarantorName.trim(),
+            guarantorPhone = guarantorPhone.trim(),
+            archived = false
+        )
+        _customers.value = _customers.value + customer
+        logAudit("customer", id, "create", null, "partner=$partnerId,name=${customer.name},guarantor=${customer.guarantorName}")
+        return customer
+    }
+
+    fun updateCustomer(
+        customerId: String,
+        partnerId: String,
+        name: String,
+        phone: String,
+        address: String,
+        guarantorName: String,
+        guarantorPhone: String
+    ): Result<Unit> {
+        val existing = _customers.value.find { it.id == customerId }
+            ?: return Result.failure(IllegalArgumentException("Customer not found"))
+        val updated = existing.copy(
+            partnerId = partnerId.ifBlank { existing.partnerId },
+            name = name.trim(),
+            phone = phone.trim(),
+            address = address.trim(),
+            guarantorName = guarantorName.trim(),
+            guarantorPhone = guarantorPhone.trim()
+        )
+        _customers.value = _customers.value.map { if (it.id == customerId) updated else it }
+        logAudit("customer", customerId, "update", "name=${existing.name}", "partner=${updated.partnerId},name=${updated.name},guarantor=${updated.guarantorName}")
+        return Result.success(Unit)
+    }
+
+    fun deleteCustomer(customerId: String): Result<Unit> {
+        val existing = _customers.value.find { it.id == customerId }
+            ?: return Result.failure(IllegalArgumentException("Customer not found"))
+        val hasActiveLoans = _loans.value.any { it.customerId == customerId && it.status == LoanStatus.ACTIVE }
+        if (hasActiveLoans) {
+            return Result.failure(IllegalArgumentException("Cannot delete customer with active loans. Close active loans first."))
+        }
+        _customers.value = _customers.value.filterNot { it.id == customerId }
+        logAudit("customer", customerId, "delete", "name=${existing.name}", "deleted")
+        return Result.success(Unit)
+    }
+
+    // --- Loan CRUD ---
 
     fun createLoan(
         customerId: String,
@@ -164,15 +316,46 @@ object VaultRepository {
         startDate: String,
         repaymentType: RepaymentType
     ): Result<Loan> {
-        val partnerSummary = getPartnerSummaries().find { it.partner.id == partnerId }
-            ?: return Result.failure(IllegalArgumentException("Partner not found"))
+        if (partnerId.isBlank()) return Result.failure(IllegalArgumentException("Please select a funding partner"))
+        return createSplitLoan(
+            customerId = customerId,
+            funding = listOf(LoanFunding(partnerId, principalPaise)),
+            ratePercentMonthly = ratePercentMonthly,
+            tenureMonths = tenureMonths,
+            startDate = startDate,
+            repaymentType = repaymentType
+        )
+    }
 
-        if (principalPaise > partnerSummary.availableBalancePaise) {
-            return Result.failure(
-                IllegalArgumentException(
-                    "Loan exceeds ${partnerSummary.partner.name}'s available balance (${MoneyFormatter.formatPaise(partnerSummary.availableBalancePaise)})"
+    fun createSplitLoan(
+        customerId: String,
+        funding: List<LoanFunding>,
+        ratePercentMonthly: Double,
+        tenureMonths: Int,
+        startDate: String,
+        repaymentType: RepaymentType
+    ): Result<Loan> {
+        if (customerId.isBlank()) return Result.failure(IllegalArgumentException("Please select a customer"))
+        if (funding.isEmpty()) return Result.failure(IllegalArgumentException("Please select at least one funding partner"))
+        if (tenureMonths <= 0) return Result.failure(IllegalArgumentException("Tenure must be at least 1 month"))
+
+        val principalPaise = funding.sumOf { it.amountPaise }
+        if (principalPaise <= 0L) return Result.failure(IllegalArgumentException("Principal must be greater than zero"))
+
+        val summaries = getPartnerSummaries()
+        funding.forEach { split ->
+            if (split.amountPaise <= 0L) {
+                return Result.failure(IllegalArgumentException("Each partner's funding amount must be positive"))
+            }
+            val partnerSummary = summaries.find { it.partner.id == split.partnerId }
+                ?: return Result.failure(IllegalArgumentException("Partner not found"))
+            if (split.amountPaise > partnerSummary.availableBalancePaise) {
+                return Result.failure(
+                    IllegalArgumentException(
+                        "Loan exceeds ${partnerSummary.partner.name}'s available balance (${MoneyFormatter.formatPaise(partnerSummary.availableBalancePaise)})"
+                    )
                 )
-            )
+            }
         }
 
         val loanId = "l-${UUID.randomUUID().toString().take(8)}"
@@ -185,7 +368,7 @@ object VaultRepository {
             repaymentType = repaymentType,
             startDate = startDate,
             status = LoanStatus.ACTIVE,
-            funding = listOf(LoanFunding(partnerId, principalPaise))
+            funding = funding
         )
         _loans.value = _loans.value + loan
 
@@ -206,9 +389,81 @@ object VaultRepository {
             )
         }
         _installments.value = _installments.value + schedule
-        logAudit("loan", loanId, "create", null, "principal=$principalPaise,partner=$partnerId")
+        logAudit("loan", loanId, "create", null, "principal=$principalPaise,partners=${funding.size}")
         return Result.success(loan)
     }
+
+    fun updateLoanTerms(
+        loanId: String,
+        ratePercentMonthly: Double,
+        tenureMonths: Int,
+        repaymentType: RepaymentType
+    ): Result<Unit> {
+        val existing = _loans.value.find { it.id == loanId }
+            ?: return Result.failure(IllegalArgumentException("Loan not found"))
+        if (tenureMonths <= 0) return Result.failure(IllegalArgumentException("Tenure must be at least 1 month"))
+        val loanInstIds = _installments.value.filter { it.loanId == loanId }.map { it.id }.toSet()
+        val hasActivePayments = _payments.value.any { it.installmentId in loanInstIds && !it.reversed }
+        if (hasActivePayments) {
+            return Result.failure(IllegalArgumentException("Reverse recorded payments before editing loan terms."))
+        }
+        val updated = existing.copy(
+            ratePercentMonthly = ratePercentMonthly,
+            tenureMonths = tenureMonths,
+            repaymentType = repaymentType
+        )
+        _loans.value = _loans.value.map { if (it.id == loanId) updated else it }
+        val newSchedule = FinanceCalculator.generateSchedule(
+            principalPaise = updated.principalPaise,
+            ratePercentMonthly = ratePercentMonthly,
+            tenureMonths = tenureMonths,
+            startDateIso = updated.startDate,
+            repaymentType = repaymentType
+        ).map { s ->
+            Installment(
+                id = "inst-${UUID.randomUUID().toString().take(8)}",
+                loanId = loanId,
+                installmentNo = s.installmentNo,
+                dueDate = s.dueDateIso,
+                principalDuePaise = s.principalDuePaise,
+                interestDuePaise = s.interestDuePaise
+            )
+        }
+        _installments.value = _installments.value.filterNot { it.loanId == loanId } + newSchedule
+        logAudit("loan", loanId, "update", "rate=${existing.ratePercentMonthly},tenure=${existing.tenureMonths}", "rate=$ratePercentMonthly,tenure=$tenureMonths")
+        return Result.success(Unit)
+    }
+
+    fun closeLoan(loanId: String): Result<Unit> {
+        val loan = _loans.value.find { it.id == loanId }
+            ?: return Result.failure(IllegalArgumentException("Loan not found"))
+        val unpaid = _installments.value.filter { it.loanId == loanId && it.remainingPaise > 0L }
+        if (unpaid.isNotEmpty()) {
+            val totalRemaining = unpaid.sumOf { it.remainingPaise }
+            return Result.failure(
+                IllegalArgumentException("Cannot close loan: ${MoneyFormatter.formatPaise(totalRemaining)} still unpaid across ${unpaid.size} installment(s).")
+            )
+        }
+        _loans.value = _loans.value.map { if (it.id == loanId) it.copy(status = LoanStatus.CLOSED) else it }
+        logAudit("loan", loanId, "update", "status=${loan.status}", "status=CLOSED")
+        return Result.success(Unit)
+    }
+
+    fun deleteLoan(loanId: String): Result<Unit> {
+        val loan = _loans.value.find { it.id == loanId }
+            ?: return Result.failure(IllegalArgumentException("Loan not found"))
+        val loanInstIds = _installments.value.filter { it.loanId == loanId }.map { it.id }.toSet()
+        val hasActivePayments = _payments.value.any { it.installmentId in loanInstIds && !it.reversed }
+        if (hasActivePayments) {
+            return Result.failure(IllegalArgumentException("Reverse recorded payments before deleting this loan."))
+        }
+        _installments.value = _installments.value.filterNot { it.loanId == loanId }
+        _loans.value = _loans.value.filterNot { it.id == loanId }
+        logAudit("loan", loanId, "delete", "principal=${loan.principalPaise}", "deleted")
+        return Result.success(Unit)
+    }
+
+    // --- Payment CRUD ---
 
     fun recordPayment(
         installmentId: String,
@@ -217,12 +472,15 @@ object VaultRepository {
         mode: PaymentMode,
         note: String
     ): Result<Payment> {
+        if (amountPaise <= 0L) {
+            return Result.failure(IllegalArgumentException("Payment amount must be greater than zero"))
+        }
         val inst = _installments.value.find { it.id == installmentId }
             ?: return Result.failure(IllegalArgumentException("Installment not found"))
 
         val payId = "pay-${UUID.randomUUID().toString().take(8)}"
-        val payment = Payment(payId, installmentId, paidOn, amountPaise, mode, note, reversed = false)
-        _payments.value = _payments.value + payment
+        val payment = Payment(payId, installmentId, paidOn, amountPaise, mode, note.trim(), reversed = false)
+        _payments.value = listOf(payment) + _payments.value
 
         val newPaid = inst.paidPaise + amountPaise
         val newStatus = if (newPaid >= inst.totalDuePaise) InstallmentStatus.PAID else InstallmentStatus.PARTIAL
@@ -272,31 +530,36 @@ object VaultRepository {
             action = action,
             oldValue = oldVal,
             newValue = newVal,
-            timestamp = "2026-12-09 15:30"
+            timestamp = "2026-12-09 17:15"
         )
         _auditLogs.value = listOf(entry) + _auditLogs.value
     }
 
     private fun seedPartners() = listOf(
-        Partner("p-1", "Ramasamy K", "9876543210", "Madurai", "2024-01-10"),
-        Partner("p-2", "Murugan S", "9876543211", "Coimbatore", "2024-02-15"),
-        Partner("p-3", "Lakshmi N", "9876543212", "Trichy", "2024-03-01")
+        Partner("p-1", "Murugan K.", "+91 98401 22410", "Erode", "2023-01-10", true, "Founding pool partner"),
+        Partner("p-2", "Selvam R.", "+91 98401 22411", "Coimbatore", "2023-02-15", true, ""),
+        Partner("p-3", "Lakshmi P.", "+91 98401 22412", "Trichy", "2023-03-01", true, ""),
+        Partner("p-4", "Velayudham N.", "+91 98401 22413", "Madurai", "2023-04-05", true, "")
     )
 
     private fun seedPartnerTransactions() = listOf(
-        PartnerTransaction("ptx-1", "p-1", PartnerTxType.CONTRIBUTION, MoneyFormatter.rupeesToPaise(200_000L), "2024-01-10", "Initial pool"),
-        PartnerTransaction("ptx-2", "p-2", PartnerTxType.CONTRIBUTION, MoneyFormatter.rupeesToPaise(150_000L), "2024-02-15", "Initial pool"),
-        PartnerTransaction("ptx-3", "p-3", PartnerTxType.CONTRIBUTION, MoneyFormatter.rupeesToPaise(100_000L), "2024-03-01", "Initial pool")
+        PartnerTransaction("ptx-1", "p-1", PartnerTxType.CONTRIBUTION, MoneyFormatter.rupeesToPaise(250_000L), "2023-01-10", "Initial pool"),
+        PartnerTransaction("ptx-2", "p-2", PartnerTxType.CONTRIBUTION, MoneyFormatter.rupeesToPaise(150_000L), "2023-02-15", "Initial pool"),
+        PartnerTransaction("ptx-3", "p-3", PartnerTxType.CONTRIBUTION, MoneyFormatter.rupeesToPaise(120_000L), "2023-03-01", "Initial pool"),
+        PartnerTransaction("ptx-4", "p-4", PartnerTxType.CONTRIBUTION, MoneyFormatter.rupeesToPaise(180_000L), "2023-04-05", "Initial pool")
     )
 
     private fun seedCustomers() = listOf(
-        Customer("c-1", "Karthik Raja", "9123456780", "Anna Nagar", "Senthil", "9123456789"),
-        Customer("c-2", "Meena Devi", "9123456781", "KK Nagar", "Ravi", "9123456788")
+        Customer("c-1", "p-1", "Karthik Sundaram", "+91 98422 10482", "Erode Main Rd", "Ramesh Babu", "+91 98422 99102"),
+        Customer("c-2", "p-2", "Meenakshi Traders", "+91 91234 56781", "KK Nagar, Madurai", "Ravi Kumar", "+91 91234 56788"),
+        Customer("c-3", "p-3", "Senthil Hardware", "+91 94431 88210", "RS Puram, Coimbatore", "Arunachalam", "+91 94431 88211"),
+        Customer("c-4", "p-1", "Bala Textiles", "+91 98422 77310", "Perundurai, Erode", "Siva Kumar", "+91 98422 77311")
     )
 
     private fun seedLoans() = listOf(
         Loan("l-1", "c-1", MoneyFormatter.rupeesToPaise(100_000L), 2.0, 10, RepaymentType.MONTHLY_INTEREST_PRINCIPAL_END, "2026-10-01", LoanStatus.ACTIVE, listOf(LoanFunding("p-1", MoneyFormatter.rupeesToPaise(100_000L)))),
-        Loan("l-2", "c-2", MoneyFormatter.rupeesToPaise(50_000L), 2.0, 6, RepaymentType.EMI, "2026-11-01", LoanStatus.ACTIVE, listOf(LoanFunding("p-2", MoneyFormatter.rupeesToPaise(50_000L))))
+        Loan("l-2", "c-2", MoneyFormatter.rupeesToPaise(50_000L), 2.0, 6, RepaymentType.EMI, "2026-11-01", LoanStatus.ACTIVE, listOf(LoanFunding("p-2", MoneyFormatter.rupeesToPaise(50_000L)))),
+        Loan("l-3", "c-3", MoneyFormatter.rupeesToPaise(80_000L), 2.0, 8, RepaymentType.MONTHLY_INTEREST_PRINCIPAL_END, "2026-11-05", LoanStatus.ACTIVE, listOf(LoanFunding("p-3", MoneyFormatter.rupeesToPaise(80_000L))))
     )
 
     private fun seedInstallments(): List<Installment> {
@@ -329,10 +592,24 @@ object VaultRepository {
                     status = InstallmentStatus.PENDING
                 )
             }
-        return l1 + l2
+        val l3 = FinanceCalculator.generateSchedule(MoneyFormatter.rupeesToPaise(80_000L), 2.0, 8, "2026-11-05", RepaymentType.MONTHLY_INTEREST_PRINCIPAL_END)
+            .mapIndexed { idx, s ->
+                Installment(
+                    id = "inst-l3-${idx + 1}",
+                    loanId = "l-3",
+                    installmentNo = s.installmentNo,
+                    dueDate = s.dueDateIso,
+                    principalDuePaise = s.principalDuePaise,
+                    interestDuePaise = s.interestDuePaise,
+                    paidPaise = if (idx == 0) s.totalDuePaise else 0L,
+                    status = if (idx == 0) InstallmentStatus.PAID else InstallmentStatus.PENDING
+                )
+            }
+        return l1 + l2 + l3
     }
 
     private fun seedPayments() = listOf(
-        Payment("pay-1", "inst-l1-1", "2026-11-01", MoneyFormatter.rupeesToPaise(2_000L), PaymentMode.UPI, "On time")
+        Payment("pay-1", "inst-l1-1", "2026-11-01", MoneyFormatter.rupeesToPaise(2_000L), PaymentMode.UPI, "On time"),
+        Payment("pay-2", "inst-l3-1", "2026-12-05", MoneyFormatter.rupeesToPaise(1_600L), PaymentMode.CASH, "Collected at shop")
     )
 }

@@ -27,6 +27,7 @@ data class PartnerTransaction(
 
 data class Customer(
     val id: String,
+    val partnerId: String = "",
     val name: String,
     val phone: String,
     val address: String = "",

@@ -1,46 +1,88 @@
 package com.example.vault
 
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountBalanceWallet
-import androidx.compose.material.icons.filled.Dashboard
-import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.People
-import androidx.compose.material3.*
+import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.vault.data.VaultRepository
-import com.example.vault.ui.*
+import com.example.vault.security.AutoLockPolicy
+import com.example.vault.security.VaultSecurityStore
+import com.example.vault.ui.components.StitchBottomBar
+import com.example.vault.ui.screens.*
 import com.example.vault.ui.theme.VaultTheme
 
-class MainActivity : ComponentActivity() {
+private sealed interface VaultRoute {
+    data object MainTabs : VaultRoute
+    data class PartnerProfile(val partnerId: String) : VaultRoute
+    data class AddEditPartner(val partnerId: String? = null) : VaultRoute
+    data class CustomerProfile(val customerId: String) : VaultRoute
+    data class AddEditCustomer(val customerId: String? = null, val preselectedPartnerId: String? = null) : VaultRoute
+    data object LoansList : VaultRoute
+    data class LoanDetail(val loanId: String) : VaultRoute
+    data class NewLoan(val preselectedCustomerId: String? = null) : VaultRoute
+    data class RecordPayment(val installmentId: String) : VaultRoute
+    data object DuesCalendar : VaultRoute
+}
+
+class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // SRS 10.1: Disable screenshots and recents previews on money screens
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_SECURE
+        )
         enableEdgeToEdge()
+        val securityStore = VaultSecurityStore(this)
+
         setContent {
             var isDarkTheme by remember { mutableStateOf(false) }
-            var isSignedIn by remember { mutableStateOf(false) }
             var isUnlocked by remember { mutableStateOf(false) }
+            var lastBackgroundAtMs by remember { mutableLongStateOf(0L) }
+
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_STOP -> {
+                            lastBackgroundAtMs = System.currentTimeMillis()
+                        }
+                        Lifecycle.Event.ON_START -> {
+                            if (AutoLockPolicy.shouldAutoLock(lastBackgroundAtMs, System.currentTimeMillis())) {
+                                isUnlocked = false
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
 
             VaultTheme(darkTheme = isDarkTheme) {
-                when {
-                    !isSignedIn -> SignInScreen(onSignInSuccess = { email ->
-                        VaultRepository.currentUserEmail = email
-                        isSignedIn = true
-                    })
-                    !isUnlocked -> AppLockScreen(onUnlock = { isUnlocked = true })
-                    else -> VaultMainApp(
-                        isDarkTheme = isDarkTheme,
-                        onToggleTheme = { isDarkTheme = !isDarkTheme },
-                        onSignOut = {
-                            isSignedIn = false
-                            isUnlocked = false
+                if (!isUnlocked) {
+                    AppLockScreen(
+                        securityStore = securityStore,
+                        onUnlock = {
+                            lastBackgroundAtMs = 0L
+                            isUnlocked = true
                         }
+                    )
+                } else {
+                    VaultMainApp(
+                        isDarkTheme = isDarkTheme,
+                        securityStore = securityStore,
+                        onToggleTheme = { isDarkTheme = !isDarkTheme },
+                        onLockApp = { isUnlocked = false }
                     )
                 }
             }
@@ -51,77 +93,105 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun VaultMainApp(
     isDarkTheme: Boolean,
+    securityStore: VaultSecurityStore,
     onToggleTheme: () -> Unit,
-    onSignOut: () -> Unit
+    onLockApp: () -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
-    var activePartnerId by remember { mutableStateOf<String?>(null) }
-    var activeCustomerId by remember { mutableStateOf<String?>(null) }
-    var showNewLoan by remember { mutableStateOf(false) }
-    var payInstallmentId by remember { mutableStateOf<String?>(null) }
+    val backStack = remember { mutableStateListOf<VaultRoute>(VaultRoute.MainTabs) }
+    val currentRoute = backStack.lastOrNull() ?: VaultRoute.MainTabs
+
+    fun push(route: VaultRoute) { backStack.add(route) }
+    fun pop() { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) }
 
     Scaffold(
         bottomBar = {
-            if (activePartnerId == null && activeCustomerId == null && !showNewLoan && payInstallmentId == null) {
-                NavigationBar {
-                    NavigationBarItem(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        icon = { Icon(Icons.Default.Dashboard, contentDescription = "Dashboard") },
-                        label = { Text("Dashboard") }
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        icon = { Icon(Icons.Default.AccountBalanceWallet, contentDescription = "Partners") },
-                        label = { Text("Partners") }
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == 2,
-                        onClick = { selectedTab = 2 },
-                        icon = { Icon(Icons.Default.People, contentDescription = "Customers") },
-                        label = { Text("Customers") }
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == 3,
-                        onClick = { selectedTab = 3 },
-                        icon = { Icon(Icons.Default.Menu, contentDescription = "More") },
-                        label = { Text("More") }
-                    )
-                }
+            if (currentRoute is VaultRoute.MainTabs) {
+                StitchBottomBar(selectedTab = selectedTab, onSelectTab = { selectedTab = it })
             }
         }
     ) { innerPadding ->
-        Box(Modifier.padding(innerPadding)) {
-            when {
-                payInstallmentId != null -> RecordPaymentScreen(
-                    installmentId = payInstallmentId!!,
-                    onBack = { payInstallmentId = null },
-                    onSaved = { payInstallmentId = null }
+        Box(Modifier.padding(bottom = innerPadding.calculateBottomPadding())) {
+            when (currentRoute) {
+                VaultRoute.MainTabs -> when (selectedTab) {
+                    0 -> DashboardScreen(
+                        onLockClick = onLockApp,
+                        onNewLoan = { push(VaultRoute.NewLoan()) },
+                        onOpenPartnersTab = { selectedTab = 1 },
+                        onOpenLoansList = { push(VaultRoute.LoansList) },
+                        onOpenDuesCalendar = { push(VaultRoute.DuesCalendar) },
+                        onOpenLoanDetail = { push(VaultRoute.LoanDetail(it)) }
+                    )
+                    1 -> PartnerListScreen(
+                        onLockClick = onLockApp,
+                        onOpenPartner = { push(VaultRoute.PartnerProfile(it)) },
+                        onAddPartner = { push(VaultRoute.AddEditPartner()) }
+                    )
+                    2 -> CustomerListScreen(
+                        onLockClick = onLockApp,
+                        onOpenCustomer = { push(VaultRoute.CustomerProfile(it)) },
+                        onAddCustomer = { push(VaultRoute.AddEditCustomer()) }
+                    )
+                    else -> MoreScreen(
+                        isDarkTheme = isDarkTheme,
+                        securityStore = securityStore,
+                        onToggleTheme = onToggleTheme,
+                        onLockClick = onLockApp,
+                        onOpenLoansList = { push(VaultRoute.LoansList) },
+                        onOpenDuesCalendar = { push(VaultRoute.DuesCalendar) }
+                    )
+                }
+                is VaultRoute.PartnerProfile -> PartnerProfileScreen(
+                    partnerId = currentRoute.partnerId,
+                    onBack = ::pop,
+                    onEditPartner = { push(VaultRoute.AddEditPartner(it)) },
+                    onOpenCustomer = { push(VaultRoute.CustomerProfile(it)) },
+                    onAddCustomerForPartner = { pid -> push(VaultRoute.AddEditCustomer(customerId = null, preselectedPartnerId = pid)) }
                 )
-                showNewLoan -> NewLoanScreen(
-                    onBack = { showNewLoan = false },
-                    onCreated = { showNewLoan = false }
+                is VaultRoute.AddEditPartner -> AddEditPartnerScreen(
+                    partnerId = currentRoute.partnerId,
+                    onBack = ::pop,
+                    onSaved = ::pop
                 )
-                activePartnerId != null -> PartnerProfileScreen(
-                    partnerId = activePartnerId!!,
-                    onBack = { activePartnerId = null }
+                is VaultRoute.CustomerProfile -> CustomerProfileScreen(
+                    customerId = currentRoute.customerId,
+                    onBack = ::pop,
+                    onEditCustomer = { push(VaultRoute.AddEditCustomer(it)) },
+                    onNewLoanForCustomer = { push(VaultRoute.NewLoan(it)) },
+                    onOpenLoanDetail = { push(VaultRoute.LoanDetail(it)) },
+                    onRecordPayment = { push(VaultRoute.RecordPayment(it)) }
                 )
-                activeCustomerId != null -> CustomerProfileScreen(
-                    customerId = activeCustomerId!!,
-                    onBack = { activeCustomerId = null },
-                    onRecordPayment = { instId -> payInstallmentId = instId }
+                is VaultRoute.AddEditCustomer -> AddEditCustomerScreen(
+                    customerId = currentRoute.customerId,
+                    preselectedPartnerId = currentRoute.preselectedPartnerId,
+                    onBack = ::pop,
+                    onSaved = ::pop
                 )
-                selectedTab == 0 -> DashboardScreen(
-                    onOpenLoan = { /* Navigate to customer or loan */ },
-                    onNewLoan = { showNewLoan = true }
+                VaultRoute.LoansList -> LoansListScreen(
+                    onBack = ::pop,
+                    onOpenLoan = { push(VaultRoute.LoanDetail(it)) },
+                    onNewLoan = { push(VaultRoute.NewLoan()) }
                 )
-                selectedTab == 1 -> PartnerListScreen(onOpenPartner = { activePartnerId = it })
-                selectedTab == 2 -> CustomerListScreen(onOpenCustomer = { activeCustomerId = it })
-                selectedTab == 3 -> MoreScreen(
-                    isDarkTheme = isDarkTheme,
-                    onToggleTheme = onToggleTheme,
-                    onSignOut = onSignOut
+                is VaultRoute.LoanDetail -> LoanDetailScreen(
+                    loanId = currentRoute.loanId,
+                    onBack = ::pop,
+                    onOpenCustomer = { push(VaultRoute.CustomerProfile(it)) },
+                    onRecordPayment = { push(VaultRoute.RecordPayment(it)) }
+                )
+                is VaultRoute.NewLoan -> NewLoanScreen(
+                    preselectedCustomerId = currentRoute.preselectedCustomerId,
+                    onAddCustomerForPartner = { pid -> push(VaultRoute.AddEditCustomer(customerId = null, preselectedPartnerId = pid)) },
+                    onBack = ::pop,
+                    onCreated = ::pop
+                )
+                is VaultRoute.RecordPayment -> RecordPaymentScreen(
+                    installmentId = currentRoute.installmentId,
+                    onBack = ::pop,
+                    onSaved = ::pop
+                )
+                VaultRoute.DuesCalendar -> DuesCalendarScreen(
+                    onBack = ::pop,
+                    onOpenLoan = { push(VaultRoute.LoanDetail(it)) }
                 )
             }
         }

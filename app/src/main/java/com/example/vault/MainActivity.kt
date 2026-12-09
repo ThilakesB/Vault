@@ -118,6 +118,7 @@ fun VaultMainApp(
                         onLockClick = onLockApp,
                         onNewLoan = { push(VaultRoute.NewLoan()) },
                         onOpenPartnersTab = { selectedTab = 1 },
+                        onOpenPartner = { push(VaultRoute.PartnerProfile(it)) },
                         onOpenLoansList = { push(VaultRoute.LoansList) },
                         onOpenDuesCalendar = { push(VaultRoute.DuesCalendar) },
                         onOpenLoanDetail = { push(VaultRoute.LoanDetail(it)) }

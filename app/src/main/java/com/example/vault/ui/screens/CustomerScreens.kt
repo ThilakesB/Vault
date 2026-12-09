@@ -42,6 +42,7 @@ fun CustomerListScreen(
 
     var search by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(CustomerFilter.ALL) }
+    var pendingDeleteCustomerId by remember { mutableStateOf<String?>(null) }
 
     val filtered = remember(customers, loans, installments, search, filter) {
         customers.filter { c ->
@@ -126,10 +127,45 @@ fun CustomerListScreen(
                                 color = if (hasOverdue) StatusRed else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Text("${MoneyFormatter.formatPaise(outstanding)} →", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("${MoneyFormatter.formatPaise(outstanding)} →", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            IconButton(onClick = { pendingDeleteCustomerId = cust.id }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete ${cust.name}", tint = StatusRed, modifier = Modifier.size(18.dp))
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+
+    pendingDeleteCustomerId?.let { targetId ->
+        val targetCust = customers.find { it.id == targetId }
+        val activeCount = loans.count { it.customerId == targetId && it.status == LoanStatus.ACTIVE }
+        if (targetCust != null) {
+            AlertDialog(
+                onDismissRequest = { pendingDeleteCustomerId = null },
+                shape = RectangleShape,
+                title = { Text("Delete Customer?") },
+                text = {
+                    if (activeCount > 0) {
+                        Text("${targetCust.name} has $activeCount active loan(s). Deleting will also remove those loans and restore the partner's balance.")
+                    } else {
+                        Text("Remove ${targetCust.name} from customers? This action is recorded in the Audit Log.")
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        shape = RectangleShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = StatusRed),
+                        onClick = {
+                            VaultRepository.deleteCustomer(targetId, forceDeleteLoans = activeCount > 0)
+                            pendingDeleteCustomerId = null
+                        }
+                    ) { Text(if (activeCount > 0) "DELETE ALL" else "DELETE") }
+                },
+                dismissButton = { TextButton(onClick = { pendingDeleteCustomerId = null }) { Text("CANCEL") } }
+            )
         }
     }
 }
@@ -313,21 +349,28 @@ fun CustomerProfileScreen(
     }
 
     if (showDeleteConfirm) {
+        val activeCount = activeLoans.size
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             shape = RectangleShape,
             title = { Text("Delete Customer?") },
-            text = { Text("This removes ${customer.name} and records the deletion in the Audit Log.") },
+            text = {
+                if (activeCount > 0) {
+                    Text("${customer.name} currently has $activeCount active loan(s). Deleting this customer will also delete those loan records and restore the partner's available balance. This is logged in the Audit Log.")
+                } else {
+                    Text("This removes ${customer.name} and records the deletion in the Audit Log.")
+                }
+            },
             confirmButton = {
                 Button(
                     shape = RectangleShape,
                     colors = ButtonDefaults.buttonColors(containerColor = StatusRed),
                     onClick = {
-                        VaultRepository.deleteCustomer(customerId)
+                        VaultRepository.deleteCustomer(customerId, forceDeleteLoans = activeCount > 0)
                             .onSuccess { showDeleteConfirm = false; onBack() }
                             .onFailure { showDeleteConfirm = false; deleteError = it.message }
                     }
-                ) { Text("DELETE") }
+                ) { Text(if (activeCount > 0) "DELETE CUSTOMER & LOANS" else "DELETE") }
             },
             dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("CANCEL") } }
         )

@@ -293,15 +293,25 @@ object VaultRepository {
         return Result.success(Unit)
     }
 
-    fun deleteCustomer(customerId: String): Result<Unit> {
+    fun deleteCustomer(customerId: String, forceDeleteLoans: Boolean = false): Result<Unit> {
         val existing = _customers.value.find { it.id == customerId }
             ?: return Result.failure(IllegalArgumentException("Customer not found"))
-        val hasActiveLoans = _loans.value.any { it.customerId == customerId && it.status == LoanStatus.ACTIVE }
-        if (hasActiveLoans) {
-            return Result.failure(IllegalArgumentException("Cannot delete customer with active loans. Close active loans first."))
+        val custLoans = _loans.value.filter { it.customerId == customerId }
+        val hasActiveLoans = custLoans.any { it.status == LoanStatus.ACTIVE }
+        if (hasActiveLoans && !forceDeleteLoans) {
+            return Result.failure(
+                IllegalArgumentException("${existing.name} has ${custLoans.count { it.status == LoanStatus.ACTIVE }} active loan(s).")
+            )
+        }
+        val custLoanIds = custLoans.map { it.id }.toSet()
+        if (custLoanIds.isNotEmpty()) {
+            val custInstIds = _installments.value.filter { it.loanId in custLoanIds }.map { it.id }.toSet()
+            _payments.value = _payments.value.filterNot { it.installmentId in custInstIds }
+            _installments.value = _installments.value.filterNot { it.loanId in custLoanIds }
+            _loans.value = _loans.value.filterNot { it.id in custLoanIds }
         }
         _customers.value = _customers.value.filterNot { it.id == customerId }
-        logAudit("customer", customerId, "delete", "name=${existing.name}", "deleted")
+        logAudit("customer", customerId, "delete", "name=${existing.name}", "deleted(force=$forceDeleteLoans)")
         return Result.success(Unit)
     }
 
@@ -314,7 +324,10 @@ object VaultRepository {
         ratePercentMonthly: Double,
         tenureMonths: Int,
         startDate: String,
-        repaymentType: RepaymentType
+        repaymentType: RepaymentType,
+        guardianName: String = "",
+        guardianPhone: String = "",
+        guardianRelation: String = ""
     ): Result<Loan> {
         if (partnerId.isBlank()) return Result.failure(IllegalArgumentException("Please select a funding partner"))
         return createSplitLoan(
@@ -323,7 +336,10 @@ object VaultRepository {
             ratePercentMonthly = ratePercentMonthly,
             tenureMonths = tenureMonths,
             startDate = startDate,
-            repaymentType = repaymentType
+            repaymentType = repaymentType,
+            guardianName = guardianName,
+            guardianPhone = guardianPhone,
+            guardianRelation = guardianRelation
         )
     }
 
@@ -333,7 +349,10 @@ object VaultRepository {
         ratePercentMonthly: Double,
         tenureMonths: Int,
         startDate: String,
-        repaymentType: RepaymentType
+        repaymentType: RepaymentType,
+        guardianName: String = "",
+        guardianPhone: String = "",
+        guardianRelation: String = ""
     ): Result<Loan> {
         if (customerId.isBlank()) return Result.failure(IllegalArgumentException("Please select a customer"))
         if (funding.isEmpty()) return Result.failure(IllegalArgumentException("Please select at least one funding partner"))
@@ -368,7 +387,10 @@ object VaultRepository {
             repaymentType = repaymentType,
             startDate = startDate,
             status = LoanStatus.ACTIVE,
-            funding = funding
+            funding = funding,
+            guardianName = guardianName.trim(),
+            guardianPhone = guardianPhone.trim(),
+            guardianRelation = guardianRelation.trim()
         )
         _loans.value = _loans.value + loan
 
@@ -557,9 +579,9 @@ object VaultRepository {
     )
 
     private fun seedLoans() = listOf(
-        Loan("l-1", "c-1", MoneyFormatter.rupeesToPaise(100_000L), 2.0, 10, RepaymentType.MONTHLY_INTEREST_PRINCIPAL_END, "2026-10-01", LoanStatus.ACTIVE, listOf(LoanFunding("p-1", MoneyFormatter.rupeesToPaise(100_000L)))),
-        Loan("l-2", "c-2", MoneyFormatter.rupeesToPaise(50_000L), 2.0, 6, RepaymentType.EMI, "2026-11-01", LoanStatus.ACTIVE, listOf(LoanFunding("p-2", MoneyFormatter.rupeesToPaise(50_000L)))),
-        Loan("l-3", "c-3", MoneyFormatter.rupeesToPaise(80_000L), 2.0, 8, RepaymentType.MONTHLY_INTEREST_PRINCIPAL_END, "2026-11-05", LoanStatus.ACTIVE, listOf(LoanFunding("p-3", MoneyFormatter.rupeesToPaise(80_000L))))
+        Loan("l-1", "c-1", MoneyFormatter.rupeesToPaise(100_000L), 2.0, 10, RepaymentType.MONTHLY_INTEREST_PRINCIPAL_END, "2026-10-01", LoanStatus.ACTIVE, listOf(LoanFunding("p-1", MoneyFormatter.rupeesToPaise(100_000L))), "Ramesh Babu", "+91 98422 99102", "Brother"),
+        Loan("l-2", "c-2", MoneyFormatter.rupeesToPaise(50_000L), 2.0, 6, RepaymentType.EMI, "2026-11-01", LoanStatus.ACTIVE, listOf(LoanFunding("p-2", MoneyFormatter.rupeesToPaise(50_000L))), "Ravi Kumar", "+91 91234 56788", "Business Partner"),
+        Loan("l-3", "c-3", MoneyFormatter.rupeesToPaise(80_000L), 2.0, 8, RepaymentType.MONTHLY_INTEREST_PRINCIPAL_END, "2026-11-05", LoanStatus.ACTIVE, listOf(LoanFunding("p-3", MoneyFormatter.rupeesToPaise(80_000L))), "Arunachalam", "+91 94431 88211", "Father")
     )
 
     private fun seedInstallments(): List<Installment> {

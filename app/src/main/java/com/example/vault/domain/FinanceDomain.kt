@@ -9,7 +9,7 @@ import kotlin.math.roundToLong
  * Never use floating-point numbers for money storage.
  */
 object MoneyFormatter {
-    fun formatPaise(paise: Long, includeSymbol: Boolean = true): String {
+    fun formatPaise(paise: Long, includeSymbol: Boolean = true, alwaysShowPaise: Boolean = false): String {
         val isNegative = paise < 0
         val absPaise = kotlin.math.abs(paise)
         val rupees = absPaise / 100
@@ -17,7 +17,7 @@ object MoneyFormatter {
         val groupedRupees = formatIndianGrouping(rupees)
         val prefix = if (isNegative) "-" else ""
         val symbol = if (includeSymbol) "₹" else ""
-        return if (remPaise == 0L) {
+        return if (remPaise == 0L && !alwaysShowPaise) {
             "$prefix$symbol$groupedRupees"
         } else {
             val paiseStr = remPaise.toString().padStart(2, '0')
@@ -75,6 +75,14 @@ data class ScheduledInstallment(
     val totalDuePaise: Long get() = principalDuePaise + interestDuePaise
 }
 
+data class PartnerShareSlice(
+    val partnerId: String,
+    val partnerName: String,
+    val holdingPaise: Long,
+    val sharePercent: Double,
+    val sweepAngleDegrees: Float
+)
+
 object FinanceCalculator {
 
     /**
@@ -83,6 +91,37 @@ object FinanceCalculator {
     fun sharePercent(partnerHoldingPaise: Long, totalPoolPaise: Long): Double {
         if (totalPoolPaise <= 0L) return 0.0
         return (partnerHoldingPaise.toDouble() / totalPoolPaise.toDouble()) * 100.0
+    }
+
+    /**
+     * Calculates proportional pie chart slices for all partners using integer paise.
+     * Example: 40 partners with ₹1,00,000 (1,00,00,000 paise) each -> 2.50% (9.0° each), total 360.0°.
+     */
+    fun calculatePartnerShareSlices(
+        partnerHoldings: List<Triple<String, String, Long>>
+    ): List<PartnerShareSlice> {
+        val positive = partnerHoldings.filter { it.third > 0L }
+        val totalPoolPaise = positive.sumOf { it.third }
+        if (totalPoolPaise <= 0L) return emptyList()
+
+        var accumulatedSweep = 0f
+        return positive.mapIndexed { index, (id, name, holdingPaise) ->
+            val pct = sharePercent(holdingPaise, totalPoolPaise)
+            val sweep = if (index == positive.lastIndex) {
+                (360f - accumulatedSweep).coerceAtLeast(0f)
+            } else {
+                val raw = ((holdingPaise.toDouble() / totalPoolPaise.toDouble()) * 360.0).toFloat()
+                accumulatedSweep += raw
+                raw
+            }
+            PartnerShareSlice(
+                partnerId = id,
+                partnerName = name,
+                holdingPaise = holdingPaise,
+                sharePercent = pct,
+                sweepAngleDegrees = sweep
+            )
+        }
     }
 
     /**

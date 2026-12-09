@@ -103,10 +103,15 @@ class FinanceCalculationsTest {
         assertNotNull(VaultRepository.customers.value.find { it.id == customer.id && it.guarantorPhone == "9876500001" })
         assertTrue(VaultRepository.updateCustomer(customer.id, partner.id, "Test Borrower 2", "9876500002", "Trichy 2", "Guardian Two", "9876500003").isSuccess)
 
-        // Loan + Payment CRUD (create, update terms, record payment, reverse payment, delete loan)
-        val loanRes = VaultRepository.createLoan(customer.id, partner.id, 1_000_000L, 2.0, 5, "2026-12-09", RepaymentType.MONTHLY_INTEREST_PRINCIPAL_END)
+        // Loan + Guardian + Payment CRUD (create, update terms, record payment, reverse payment, delete loan)
+        val loanRes = VaultRepository.createLoan(
+            customer.id, partner.id, 1_000_000L, 2.0, 5, "2026-12-09", RepaymentType.MONTHLY_INTEREST_PRINCIPAL_END,
+            guardianName = "Guardian Two", guardianPhone = "9876500003", guardianRelation = "Brother"
+        )
         assertTrue(loanRes.isSuccess)
         val loan = loanRes.getOrThrow()
+        assertEquals("Guardian Two", loan.guardianName)
+        assertEquals("9876500003", loan.guardianPhone)
         assertTrue(VaultRepository.updateLoanTerms(loan.id, 1.5, 4, RepaymentType.EMI).isSuccess)
         val inst = VaultRepository.installments.value.first { it.loanId == loan.id }
         val pay = VaultRepository.recordPayment(inst.id, inst.totalDuePaise, "2026-12-09", com.example.vault.domain.PaymentMode.UPI, "Test pay").getOrThrow()
@@ -114,6 +119,14 @@ class FinanceCalculationsTest {
         assertTrue(VaultRepository.deleteLoan(loan.id).isSuccess)
 
         assertTrue(VaultRepository.deleteCustomer(customer.id).isSuccess)
+
+        // Force delete customer with active loan cleans up loan & restores partner available balance
+        val activeLoanCust = VaultRepository.addCustomer(partner.id, "Active Loan Cust", "9876511111", "Salem", "", "")
+        val activeLoan = VaultRepository.createLoan(activeLoanCust.id, partner.id, 1_000_000L, 2.0, 5, "2026-12-09", RepaymentType.EMI).getOrThrow()
+        assertTrue(VaultRepository.deleteCustomer(activeLoanCust.id, forceDeleteLoans = false).isFailure)
+        assertTrue(VaultRepository.deleteCustomer(activeLoanCust.id, forceDeleteLoans = true).isSuccess)
+        assertTrue(VaultRepository.loans.value.none { it.id == activeLoan.id })
+
         assertTrue(VaultRepository.deletePartner(partner.id).isSuccess)
     }
 
@@ -129,5 +142,22 @@ class FinanceCalculationsTest {
 
         assertTrue(OwnerWhitelist.isAllowedEmail("owner@vaultfinance.in"))
         assertFalse(OwnerWhitelist.isAllowedEmail("intruder@example.com"))
+    }
+
+    @Test
+    fun `pie chart slices calculate exact share percent and 360 degree sweep for 40 partners in paise`() {
+        val oneLakhPaise = MoneyFormatter.rupeesToPaise(100_000L) // 1,00,00,000 paise
+        val fortyPartners = (1..40).map { idx ->
+            Triple("p-$idx", "Partner $idx", oneLakhPaise)
+        }
+        val slices = FinanceCalculator.calculatePartnerShareSlices(fortyPartners)
+        assertEquals(40, slices.size)
+        slices.forEach { slice ->
+            assertEquals(2.5, slice.sharePercent, 0.0001)
+            assertEquals(9.0f, slice.sweepAngleDegrees, 0.001f)
+        }
+        assertEquals(100.0, slices.sumOf { it.sharePercent }, 0.001)
+        assertEquals(360.0, slices.sumOf { it.sweepAngleDegrees.toDouble() }, 0.01)
+        assertEquals("₹1,00,000.00", MoneyFormatter.formatPaise(oneLakhPaise, alwaysShowPaise = true))
     }
 }

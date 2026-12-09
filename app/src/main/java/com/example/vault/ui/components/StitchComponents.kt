@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -21,6 +22,7 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -29,9 +31,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.vault.domain.MoneyFormatter
+import com.example.vault.domain.PartnerShareSlice
+import com.example.vault.ui.theme.StatusAmber
+import com.example.vault.ui.theme.StatusGreen
 import com.example.vault.ui.theme.StitchInk
 import com.example.vault.ui.theme.StitchMist
+import com.example.vault.ui.theme.StitchSlate
 import com.example.vault.ui.theme.StitchVermilion
+import java.util.Locale
 
 fun openPhoneDialer(context: Context, phoneNumber: String) {
     val clean = phoneNumber.trim()
@@ -249,39 +257,107 @@ fun ChamferedHeroCard(
     }
 }
 
+private val PieSlicePalette = listOf(
+    StitchVermilion,
+    StitchInk,
+    StatusGreen,
+    StatusAmber,
+    Color(0xFF2563EB),
+    Color(0xFF7C3AED),
+    Color(0xFF0D9488),
+    StitchSlate
+)
+
 @Composable
-fun MonthlyBarChart(
-    values: List<Float>,
-    latestLabel: String
+fun PartnerSharePieChart(
+    slices: List<PartnerShareSlice>,
+    totalPoolPaise: Long,
+    onPartnerClick: (String) -> Unit = {}
 ) {
+    val separatorColor = MaterialTheme.colorScheme.surface
     StitchCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("INTEREST EARNED · 12 MONTHS", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(latestLabel, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("OVERALL PARTNER SHARE · PIE CHART", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("${slices.size} PARTNERS", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
             }
-            Row(
-                modifier = Modifier.fillMaxWidth().height(110.dp).padding(top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.Bottom
-            ) {
-                val maxVal = (values.maxOrNull() ?: 1f).coerceAtLeast(1f)
-                values.forEachIndexed { idx, v ->
-                    val frac = (v / maxVal).coerceIn(0.15f, 1f)
-                    val isLast = idx == values.lastIndex
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(frac)
-                            .background(if (isLast) MaterialTheme.colorScheme.onSurface else StitchMist)
-                    )
+
+            if (slices.isEmpty() || totalPoolPaise <= 0L) {
+                Text("Add partner contributions to display the share pie chart.", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(modifier = Modifier.size(200.dp)) {
+                        var startAngle = -90f
+                        slices.forEachIndexed { index, slice ->
+                            val color = PieSlicePalette[index % PieSlicePalette.size]
+                            drawArc(
+                                color = color,
+                                startAngle = startAngle,
+                                sweepAngle = slice.sweepAngleDegrees,
+                                useCenter = true
+                            )
+                            drawArc(
+                                color = separatorColor,
+                                startAngle = startAngle,
+                                sweepAngle = slice.sweepAngleDegrees,
+                                useCenter = true,
+                                style = Stroke(width = 2.dp.toPx())
+                            )
+                            startAngle += slice.sweepAngleDegrees
+                        }
+                        // Inner cutout for clean editorial donut center
+                        drawCircle(
+                            color = separatorColor,
+                            radius = size.minDimension * 0.28f
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("POOL", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            MoneyFormatter.formatPaise(totalPoolPaise, alwaysShowPaise = false),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
-            }
-            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("JAN", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("JUN", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("DEC", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+
+                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    slices.forEachIndexed { index, slice ->
+                        val color = PieSlicePalette[index % PieSlicePalette.size]
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onPartnerClick(slice.partnerId) }
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
+                                Box(Modifier.size(12.dp).background(color))
+                                Text(slice.partnerName, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    MoneyFormatter.formatPaise(slice.holdingPaise, alwaysShowPaise = true),
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    String.format(Locale.US, "%.2f%%", slice.sharePercent),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

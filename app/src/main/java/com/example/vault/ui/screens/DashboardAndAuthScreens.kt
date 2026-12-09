@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import com.example.vault.R
 import com.example.vault.data.VaultRepository
+import com.example.vault.domain.FinanceCalculator
 import com.example.vault.domain.InstallmentStatus
 import com.example.vault.domain.MoneyFormatter
 import com.example.vault.security.BiometricHelper
@@ -262,6 +263,7 @@ fun DashboardScreen(
     onLockClick: () -> Unit,
     onNewLoan: () -> Unit,
     onOpenPartnersTab: () -> Unit,
+    onOpenPartner: (String) -> Unit = {},
     onOpenLoansList: () -> Unit,
     onOpenDuesCalendar: () -> Unit,
     onOpenLoanDetail: (String) -> Unit
@@ -270,10 +272,18 @@ fun DashboardScreen(
     val installments by VaultRepository.installments.collectAsState()
     val payments by VaultRepository.payments.collectAsState()
     val partners by VaultRepository.partners.collectAsState()
+    val txs by VaultRepository.partnerTransactions.collectAsState()
     val customers by VaultRepository.customers.collectAsState()
 
-    val summary = remember(loans, installments, payments, partners) {
+    val summary = remember(loans, installments, payments, partners, txs) {
         VaultRepository.getDashboardSummary()
+    }
+    val partnerSlices = remember(partners, txs, loans) {
+        FinanceCalculator.calculatePartnerShareSlices(
+            VaultRepository.getPartnerSummaries().map {
+                Triple(it.partner.id, it.partner.name, it.holdingPaise)
+            }
+        )
     }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -295,11 +305,11 @@ fun DashboardScreen(
                 )
             }
 
-            // 2. Hero Focal Point: Chamfered Vermilion Card
+            // 2. Hero Focal Point: Chamfered Vermilion Card (exact paise precision)
             item {
                 ChamferedHeroCard(
                     eyebrow = "TOTAL POOLED CAPITAL · ${partners.size} PARTNERS",
-                    bigValue = MoneyFormatter.formatPaise(summary.totalPoolPaise),
+                    bigValue = MoneyFormatter.formatPaise(summary.totalPoolPaise, alwaysShowPaise = true),
                     subtitle = "${String.format(Locale.US, "%.0f", summary.utilizationPercent)}% utilization across ${summary.activeLoansCount} active loans.",
                     onClick = onOpenPartnersTab
                 )
@@ -363,12 +373,12 @@ fun DashboardScreen(
                 }
             }
 
-            // 5. 12-Month Interest Earned Bar Chart
+            // 5. Overall Partner Share Pie Chart (formula: Partner Holding / Total Pool * 100 in paise)
             item {
-                val barSeries = listOf(52f, 58f, 64f, 60f, 72f, 68f, 76f, 80f, 74f, 86f, 92f, 100f)
-                MonthlyBarChart(
-                    values = barSeries,
-                    latestLabel = "DEC ${MoneyFormatter.formatPaise(summary.interestEarnedPaise)}"
+                PartnerSharePieChart(
+                    slices = partnerSlices,
+                    totalPoolPaise = summary.totalPoolPaise,
+                    onPartnerClick = onOpenPartner
                 )
             }
 

@@ -145,6 +145,29 @@ fun LoanDetailScreen(
                     }
                 }
             }
+            if (loan.guardianName.isNotBlank() || loan.guardianPhone.isNotBlank()) {
+                item {
+                    StitchCard(Modifier.fillMaxWidth()) {
+                        Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("LOAN GUARDIAN (RESPONSIBLE PERSON)", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    text = buildString {
+                                        append(loan.guardianName.ifBlank { "Guardian" })
+                                        if (loan.guardianRelation.isNotBlank()) append(" (${loan.guardianRelation})")
+                                    },
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                if (loan.guardianPhone.isNotBlank()) {
+                                    PhoneClickRow(label = "Guardian", phoneNumber = loan.guardianPhone)
+                                }
+                            }
+                            Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = StatusGreen)
+                        }
+                    }
+                }
+            }
             item {
                 val nextUnpaid = loanInsts.firstOrNull { it.status != InstallmentStatus.PAID }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -287,6 +310,9 @@ fun NewLoanScreen(
     var selectedCustomerId by remember {
         mutableStateOf(preselectedCustomerId ?: "")
     }
+    var guardianName by remember { mutableStateOf(preselectedCustomer?.guarantorName ?: "") }
+    var guardianPhone by remember { mutableStateOf(preselectedCustomer?.guarantorPhone ?: "") }
+    var guardianRelation by remember { mutableStateOf("") }
     var principalRupees by remember { mutableStateOf("50000") }
     var ratePercent by remember { mutableStateOf("2.0") }
     var tenureMonths by remember { mutableStateOf("10") }
@@ -307,7 +333,7 @@ fun NewLoanScreen(
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         StitchSubHeader(
             backLabel = if (currentStep == 1) "Cancel" else "Step ${currentStep - 1}",
-            metaText = "NEW LOAN · STEP $currentStep OF 4",
+            metaText = "NEW LOAN · STEP $currentStep OF 5",
             onBack = {
                 error = null
                 if (currentStep > 1) currentStep -= 1 else onBack()
@@ -319,10 +345,10 @@ fun NewLoanScreen(
             contentPadding = PaddingValues(top = 20.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // 4-step indicator bar
+            // 5-step indicator bar
             item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (step in 1..4) {
+                    for (step in 1..5) {
                         val color = when {
                             step < currentStep -> StitchVermilion
                             step == currentStep -> MaterialTheme.colorScheme.onBackground
@@ -337,7 +363,7 @@ fun NewLoanScreen(
                 1 -> {
                     item {
                         StitchPageHeader(
-                            eyebrow = "STEP 1 OF 4",
+                            eyebrow = "STEP 1 OF 5",
                             title = "Select Partner"
                         )
                     }
@@ -384,7 +410,7 @@ fun NewLoanScreen(
                     val pName = selectedPartnerSummary?.partner?.name ?: "Partner"
                     item {
                         StitchPageHeader(
-                            eyebrow = "STEP 2 OF 4 · $pName",
+                            eyebrow = "STEP 2 OF 5 · $pName",
                             title = "Select Customer",
                             actionLabel = "Add",
                             actionIcon = Icons.Default.Add,
@@ -419,6 +445,8 @@ fun NewLoanScreen(
                                     .fillMaxWidth()
                                     .clickable {
                                         selectedCustomerId = cust.id
+                                        guardianName = cust.guarantorName
+                                        guardianPhone = cust.guarantorPhone
                                         error = null
                                         currentStep = 3
                                     }
@@ -432,7 +460,7 @@ fun NewLoanScreen(
                                         Text(cust.name, fontSize = 18.sp, fontWeight = FontWeight.Medium)
                                         Text("${cust.phone} • ${cust.address}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         if (cust.guarantorName.isNotBlank()) {
-                                            Text("Guarantor: ${cust.guarantorName}", fontSize = 11.sp, color = StatusGreen)
+                                            Text("Guardian: ${cust.guarantorName}", fontSize = 11.sp, color = StatusGreen)
                                         }
                                     }
                                     Text("SELECT →", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = StitchVermilion)
@@ -443,12 +471,76 @@ fun NewLoanScreen(
                 }
 
                 3 -> {
+                    item {
+                        StitchPageHeader(
+                            eyebrow = "STEP 3 OF 5 · ${selectedCustomer?.name?.uppercase() ?: ""}",
+                            title = "Guardian"
+                        )
+                    }
+                    item {
+                        StitchCard(Modifier.fillMaxWidth(), containerColor = MaterialTheme.colorScheme.surfaceVariant, hasBorder = false) {
+                            Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = StatusGreen)
+                                Text(
+                                    "Responsible person who stands guarantee for the loan money if the borrower misses payment.",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        StitchCard(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                OutlinedTextField(
+                                    value = guardianName,
+                                    onValueChange = { guardianName = it; error = null },
+                                    label = { Text("Guardian Full Name *") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RectangleShape
+                                )
+                                OutlinedTextField(
+                                    value = guardianPhone,
+                                    onValueChange = { guardianPhone = it; error = null },
+                                    label = { Text("Guardian Phone Number *") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RectangleShape
+                                )
+                                OutlinedTextField(
+                                    value = guardianRelation,
+                                    onValueChange = { guardianRelation = it },
+                                    label = { Text("Relationship / Note (e.g. Father, Partner)") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RectangleShape
+                                )
+                            }
+                        }
+                    }
+                    error?.let { item { Text(it, color = StatusRed, fontSize = 14.sp, fontWeight = FontWeight.Bold) } }
+                    item {
+                        Button(
+                            onClick = {
+                                if (guardianName.isBlank() || guardianPhone.isBlank()) {
+                                    error = "Guardian name and phone number are required."
+                                } else {
+                                    error = null
+                                    currentStep = 4
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().height(52.dp),
+                            shape = RectangleShape
+                        ) { Text("NEXT: LOAN TERMS →", fontWeight = FontWeight.Bold) }
+                    }
+                }
+
+                4 -> {
                     val pName = selectedPartnerSummary?.partner?.name ?: ""
                     val avail = selectedPartnerSummary?.availableBalancePaise ?: 0L
                     val exceedsBalance = principalPaise > avail
                     item {
                         StitchPageHeader(
-                            eyebrow = "STEP 3 OF 4 · ${selectedCustomer?.name?.uppercase() ?: ""}",
+                            eyebrow = "STEP 4 OF 5 · ${selectedCustomer?.name?.uppercase() ?: ""}",
                             title = "Loan Terms"
                         )
                     }
@@ -522,7 +614,7 @@ fun NewLoanScreen(
                                     tenure <= 0 -> error = "Tenure must be at least 1 month."
                                     else -> {
                                         error = null
-                                        currentStep = 4
+                                        currentStep = 5
                                     }
                                 }
                             },
@@ -535,7 +627,7 @@ fun NewLoanScreen(
                 else -> {
                     item {
                         StitchPageHeader(
-                            eyebrow = "STEP 4 OF 4",
+                            eyebrow = "STEP 5 OF 5",
                             title = "Review & Confirm"
                         )
                     }
@@ -544,7 +636,8 @@ fun NewLoanScreen(
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("PARTNER: ${selectedPartnerSummary?.partner?.name ?: ""}", fontSize = 14.sp, fontWeight = FontWeight.Bold)
                                 Text("CUSTOMER: ${selectedCustomer?.name ?: ""}", fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                Text("PRINCIPAL: ${MoneyFormatter.formatPaise(principalPaise)}", fontSize = 14.sp)
+                                Text("GUARDIAN: $guardianName ($guardianPhone)", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = StatusGreen)
+                                Text("PRINCIPAL: ${MoneyFormatter.formatPaise(principalPaise, alwaysShowPaise = true)}", fontSize = 14.sp)
                                 Text("RATE: $rate% / MO • TENURE: $tenure MO", fontSize = 14.sp)
                             }
                         }
@@ -552,7 +645,7 @@ fun NewLoanScreen(
                     item {
                         ChamferedHeroCard(
                             eyebrow = "TOTAL INTEREST",
-                            bigValue = MoneyFormatter.formatPaise(totalInterest),
+                            bigValue = MoneyFormatter.formatPaise(totalInterest, alwaysShowPaise = true),
                             subtitle = "$tenure MONTHS · ${repaymentType.name}"
                         )
                     }
@@ -567,7 +660,10 @@ fun NewLoanScreen(
                                     ratePercentMonthly = rate,
                                     tenureMonths = tenure,
                                     startDate = "2026-12-09",
-                                    repaymentType = repaymentType
+                                    repaymentType = repaymentType,
+                                    guardianName = guardianName,
+                                    guardianPhone = guardianPhone,
+                                    guardianRelation = guardianRelation
                                 ).onSuccess { onCreated() }.onFailure { error = it.message }
                             },
                             modifier = Modifier.fillMaxWidth().height(52.dp),

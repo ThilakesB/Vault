@@ -50,7 +50,10 @@ data class Loan(
     val repaymentType: RepaymentType,
     val startDate: String,
     val status: LoanStatus = LoanStatus.ACTIVE,
-    val funding: List<LoanFunding>
+    val funding: List<LoanFunding>,
+    val guardianName: String = "",
+    val guardianPhone: String = "",
+    val guardianRelation: String = ""
 )
 
 data class Installment(

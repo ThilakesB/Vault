@@ -417,6 +417,18 @@ fun PartnerProfileScreen(
         )
     }
 
+    if (deleteError != null) {
+        AlertDialog(
+            onDismissRequest = { deleteError = null },
+            shape = RectangleShape,
+            title = { Text("Action Blocked") },
+            text = { Text(deleteError ?: "") },
+            confirmButton = {
+                Button(shape = RectangleShape, onClick = { deleteError = null }) { Text("OK") }
+            }
+        )
+    }
+
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },

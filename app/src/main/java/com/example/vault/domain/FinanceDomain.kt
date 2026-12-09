@@ -1,0 +1,238 @@
+package com.example.vault.domain
+
+import java.text.NumberFormat
+import java.util.Locale
+import kotlin.math.roundToLong
+
+/**
+ * All monetary values are stored as integer paise (1 INR = 100 paise).
+ * Never use floating-point numbers for money storage.
+ */
+object MoneyFormatter {
+    fun formatPaise(paise: Long, includeSymbol: Boolean = true): String {
+        val isNegative = paise < 0
+        val absPaise = kotlin.math.abs(paise)
+        val rupees = absPaise / 100
+        val remPaise = absPaise % 100
+        val groupedRupees = formatIndianGrouping(rupees)
+        val prefix = if (isNegative) "-" else ""
+        val symbol = if (includeSymbol) "₹" else ""
+        return if (remPaise == 0L) {
+            "$prefix$symbol$groupedRupees"
+        } else {
+            val paiseStr = remPaise.toString().padStart(2, '0')
+            "$prefix$symbol$groupedRupees.$paiseStr"
+        }
+    }
+
+    private fun formatIndianGrouping(value: Long): String {
+        val str = value.toString()
+        if (str.length <= 3) return str
+        val lastThree = str.takeLast(3)
+        val rest = str.dropLast(3)
+        val groupedRest = rest.reversed().chunked(2).joinToString(",").reversed()
+        return "$groupedRest,$lastThree"
+    }
+
+    fun rupeesToPaise(rupees: Long): Long = rupees * 100L
+}
+
+enum class RepaymentType {
+    MONTHLY_INTEREST_PRINCIPAL_END,
+    EMI
+}
+
+enum class PartnerTxType {
+    CONTRIBUTION,
+    WITHDRAWAL
+}
+
+enum class PaymentMode {
+    CASH,
+    UPI,
+    BANK
+}
+
+enum class InstallmentStatus {
+    PENDING,
+    PARTIAL,
+    PAID,
+    OVERDUE
+}
+
+enum class LoanStatus {
+    ACTIVE,
+    CLOSED,
+    DEFAULTED
+}
+
+data class ScheduledInstallment(
+    val installmentNo: Int,
+    val dueDateIso: String,
+    val principalDuePaise: Long,
+    val interestDuePaise: Long
+) {
+    val totalDuePaise: Long get() = principalDuePaise + interestDuePaise
+}
+
+object FinanceCalculator {
+
+    /**
+     * Share % = (Partner Holding / Total Pool) * 100
+     */
+    fun sharePercent(partnerHoldingPaise: Long, totalPoolPaise: Long): Double {
+        if (totalPoolPaise <= 0L) return 0.0
+        return (partnerHoldingPaise.toDouble() / totalPoolPaise.toDouble()) * 100.0
+    }
+
+    /**
+     * Available = Contributions - Withdrawals - Outstanding Principal Funded
+     */
+    fun availableBalancePaise(
+        contributionsPaise: Long,
+        withdrawalsPaise: Long,
+        outstandingPrincipalFundedPaise: Long
+    ): Long {
+        return contributionsPaise - withdrawalsPaise - outstandingPrincipalFundedPaise
+    }
+
+    /**
+     * Simple Interest: Total Interest = (P * r * n) / 100
+     */
+    fun totalSimpleInterestPaise(
+        principalPaise: Long,
+        ratePercentMonthly: Double,
+        tenureMonths: Int
+    ): Long {
+        if (principalPaise <= 0L || tenureMonths <= 0) return 0L
+        return ((principalPaise.toDouble() * ratePercentMonthly * tenureMonths) / 100.0).roundToLong()
+    }
+
+    /**
+     * Partner's share of interest on a loan:
+     * Partner Interest = Interest Received * (Amount Funded by Partner / Loan Principal)
+     */
+    fun partnerInterestSharePaise(
+        interestReceivedPaise: Long,
+        partnerFundedPaise: Long,
+        loanPrincipalPaise: Long
+    ): Long {
+        if (loanPrincipalPaise <= 0L) return 0L
+        return ((interestReceivedPaise.toDouble() * partnerFundedPaise.toDouble()) / loanPrincipalPaise.toDouble()).roundToLong()
+    }
+
+    /**
+     * Generates the full repayment schedule on loan creation.
+     */
+    fun generateSchedule(
+        principalPaise: Long,
+        ratePercentMonthly: Double,
+        tenureMonths: Int,
+        startDateIso: String,
+        repaymentType: RepaymentType
+    ): List<ScheduledInstallment> {
+        require(principalPaise > 0L) { "Principal must be positive" }
+        require(tenureMonths > 0) { "Tenure must be at least 1 month" }
+
+        val schedule = mutableListOf<ScheduledInstallment>()
+        val totalInterest = totalSimpleInterestPaise(principalPaise, ratePercentMonthly, tenureMonths)
+
+        when (repaymentType) {
+            RepaymentType.MONTHLY_INTEREST_PRINCIPAL_END -> {
+                val monthlyInterest = ((principalPaise.toDouble() * ratePercentMonthly) / 100.0).roundToLong()
+                for (i in 1..tenureMonths) {
+                    val isLast = i == tenureMonths
+                    val principalDue = if (isLast) principalPaise else 0L
+                    schedule.add(
+                        ScheduledInstallment(
+                            installmentNo = i,
+                            dueDateIso = addMonthsIso(startDateIso, i),
+                            principalDuePaise = principalDue,
+                            interestDuePaise = monthlyInterest
+                        )
+                    )
+                }
+            }
+            RepaymentType.EMI -> {
+                val totalPayable = principalPaise + totalInterest
+                val baseInstallment = totalPayable / tenureMonths
+                val remainder = totalPayable % tenureMonths
+                val basePrincipal = principalPaise / tenureMonths
+                val principalRemainder = principalPaise % tenureMonths
+
+                for (i in 1..tenureMonths) {
+                    val isLast = i == tenureMonths
+                    val instTotal = baseInstallment + if (isLast) remainder else 0L
+                    val instPrincipal = basePrincipal + if (isLast) principalRemainder else 0L
+                    val instInterest = instTotal - instPrincipal
+                    schedule.add(
+                        ScheduledInstallment(
+                            installmentNo = i,
+                            dueDateIso = addMonthsIso(startDateIso, i),
+                            principalDuePaise = instPrincipal,
+                            interestDuePaise = instInterest
+                        )
+                    )
+                }
+            }
+        }
+        return schedule
+    }
+
+    /**
+     * Payment allocation order:
+     * 1. Overdue interest
+     * 2. Current interest
+     * 3. Principal
+     */
+    data class PaymentAllocation(
+        val toOverdueInterestPaise: Long,
+        val toCurrentInterestPaise: Long,
+        val toPrincipalPaise: Long,
+        val unallocatedPaise: Long
+    )
+
+    fun allocatePayment(
+        paymentPaise: Long,
+        overdueInterestDuePaise: Long,
+        currentInterestDuePaise: Long,
+        principalDuePaise: Long
+    ): PaymentAllocation {
+        var remaining = paymentPaise.coerceAtLeast(0L)
+
+        val toOverdue = minOf(remaining, overdueInterestDuePaise.coerceAtLeast(0L))
+        remaining -= toOverdue
+
+        val toCurrent = minOf(remaining, currentInterestDuePaise.coerceAtLeast(0L))
+        remaining -= toCurrent
+
+        val toPrincipal = minOf(remaining, principalDuePaise.coerceAtLeast(0L))
+        remaining -= toPrincipal
+
+        return PaymentAllocation(
+            toOverdueInterestPaise = toOverdue,
+            toCurrentInterestPaise = toCurrent,
+            toPrincipalPaise = toPrincipal,
+            unallocatedPaise = remaining
+        )
+    }
+
+    private fun addMonthsIso(isoDate: String, monthsToAdd: Int): String {
+        val parts = isoDate.split("-")
+        if (parts.size != 3) return isoDate
+        val year = parts[0].toIntOrNull() ?: return isoDate
+        val month = parts[1].toIntOrNull() ?: return isoDate
+        val day = parts[2].toIntOrNull() ?: return isoDate
+
+        val totalMonths = (year * 12 + (month - 1)) + monthsToAdd
+        val newYear = totalMonths / 12
+        val newMonth = (totalMonths % 12) + 1
+        val maxDay = when (newMonth) {
+            2 -> if (newYear % 4 == 0 && (newYear % 100 != 0 || newYear % 400 == 0)) 29 else 28
+            4, 6, 9, 11 -> 30
+            else -> 31
+        }
+        val clampedDay = day.coerceAtMost(maxDay)
+        return "${newYear.toString().padStart(4, '0')}-${newMonth.toString().padStart(2, '0')}-${clampedDay.toString().padStart(2, '0')}"
+    }
+}

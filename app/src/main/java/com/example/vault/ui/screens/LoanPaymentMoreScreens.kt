@@ -330,12 +330,15 @@ fun NewLoanScreen(
     val rate = parsedRate ?: 0.0
     val isValidRate = parsedRate != null && parsedRate.isFinite() && parsedRate >= 0.0
     val tenure = tenureMonths.toIntOrNull() ?: 0
+    val todayIso = remember {
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+    }
     val previewSchedule = if (principalPaise > 0L && tenure > 0 && isValidRate) {
         FinanceCalculator.generateSchedule(
             principalPaise = principalPaise,
             ratePercentMonthly = rate,
             tenureMonths = tenure,
-            startDateIso = "2026-12-09",
+            startDateIso = todayIso,
             repaymentType = repaymentType
         )
     } else {
@@ -673,7 +676,7 @@ fun NewLoanScreen(
                                     principalPaise = principalPaise,
                                     ratePercentMonthly = rate,
                                     tenureMonths = tenure,
-                                    startDate = "2026-12-09",
+                                    startDate = todayIso,
                                     repaymentType = repaymentType,
                                     guardianName = guardianName,
                                     guardianPhone = guardianPhone,
@@ -747,7 +750,13 @@ fun RecordPaymentScreen(installmentId: String, onBack: () -> Unit, onSaved: () -
                         when {
                             amountPaise <= 0L -> error = "Payment amount must be greater than zero."
                             amountPaise > remainingPaise -> error = "Payment cannot exceed the remaining balance."
-                            else -> VaultRepository.recordPayment(installmentId, amountPaise, "2026-12-09", mode, note)
+                            else -> VaultRepository.recordPayment(
+                                installmentId,
+                                amountPaise,
+                                java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()),
+                                mode,
+                                note
+                            )
                                 .onSuccess { onSaved() }
                                 .onFailure { error = it.message }
                         }

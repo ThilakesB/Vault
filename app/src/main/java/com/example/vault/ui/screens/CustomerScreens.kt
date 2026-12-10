@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -537,18 +538,41 @@ fun AddEditCustomerScreen(
                 StitchCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("HANDLING PARTNER *", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        partners.forEach { p ->
-                            val active = p.id == selectedPartnerId
-                            Row(
+                        if (partners.isEmpty()) {
+                            Text(
+                                text = "No partners yet. Please add a partner in the Partners tab first.",
+                                fontSize = 12.sp,
+                                color = StatusRed
+                            )
+                        } else {
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(if (active) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface)
-                                    .clickable { selectedPartnerId = p.id; error = null }
-                                    .padding(10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                    .heightIn(max = 180.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text(p.name, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
-                                if (active) Text("SELECTED", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = StitchVermilion)
+                                partners.forEach { p ->
+                                    val active = p.id == selectedPartnerId
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(if (active) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface)
+                                            .clickable { selectedPartnerId = p.id; error = null }
+                                            .padding(10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = p.name,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (active) Text("SELECTED", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = StitchVermilion)
+                                    }
+                                }
                             }
                         }
                     }

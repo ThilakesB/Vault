@@ -1,5 +1,7 @@
 package com.example.vault.data
 
+import android.content.Context
+import com.example.vault.data.local.*
 import com.example.vault.domain.FinanceCalculator
 import com.example.vault.domain.InstallmentStatus
 import com.example.vault.domain.LoanStatus
@@ -7,33 +9,77 @@ import com.example.vault.domain.MoneyFormatter
 import com.example.vault.domain.PartnerTxType
 import com.example.vault.domain.PaymentMode
 import com.example.vault.domain.RepaymentType
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.io.File
 import java.util.UUID
 
 /**
- * In-memory reactive repository for Phase 1 MVP & Pilot.
- * Provides full CRUD for Partners, Customers, Loans, and Payments with audit logging.
+ * Offline-first reactive repository backed by Android Room SQLite + Cloud Firestore sync.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 object VaultRepository {
 
-    private val _partners = MutableStateFlow(seedPartners())
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
+    private val ioExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        _lastError.value = throwable.message ?: "Database synchronization error"
+    }
+
+    // Serializes Room writes in FIFO order to prevent concurrent clear/upsert interleaving.
+    private val dbWriteDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val ioScope = CoroutineScope(SupervisorJob() + dbWriteDispatcher + ioExceptionHandler)
+
+    @Volatile
+    private var roomDb: VaultDatabase? = null
+
+    fun initialize(context: Context) {
+        val db = VaultDatabase.getInstance(context)
+        roomDb = db
+        ioScope.launch {
+            val partnersList = db.partnerDao().getAll().map { it.toDomain() }
+            val txList = db.partnerTransactionDao().getAll().map { it.toDomain() }
+            val custList = db.customerDao().getAll().map { it.toDomain() }
+            val fundingByLoan = db.loanDao().getAllFunding().groupBy { it.loanId }
+            val loanList = db.loanDao().getAllLoans().map { it.toDomain(fundingByLoan[it.id].orEmpty()) }
+            val instList = db.installmentDao().getAll().map { it.toDomain() }
+            val payList = db.paymentDao().getAll().map { it.toDomain() }
+            val auditList = db.auditLogDao().getAll().map { it.toDomain() }
+
+            if (_partners.value.isEmpty() && partnersList.isNotEmpty()) _partners.value = partnersList
+            if (_partnerTransactions.value.isEmpty() && txList.isNotEmpty()) _partnerTransactions.value = txList
+            if (_customers.value.isEmpty() && custList.isNotEmpty()) _customers.value = custList
+            if (_loans.value.isEmpty() && loanList.isNotEmpty()) _loans.value = loanList
+            if (_installments.value.isEmpty() && instList.isNotEmpty()) _installments.value = instList
+            if (_payments.value.isEmpty() && payList.isNotEmpty()) _payments.value = payList
+            if (_auditLogs.value.isEmpty() && auditList.isNotEmpty()) _auditLogs.value = auditList
+        }
+    }
+
+    private val _partners = MutableStateFlow<List<Partner>>(emptyList())
     val partners: StateFlow<List<Partner>> = _partners.asStateFlow()
 
-    private val _partnerTransactions = MutableStateFlow(seedPartnerTransactions())
+    private val _partnerTransactions = MutableStateFlow<List<PartnerTransaction>>(emptyList())
     val partnerTransactions: StateFlow<List<PartnerTransaction>> = _partnerTransactions.asStateFlow()
 
-    private val _customers = MutableStateFlow(seedCustomers())
+    private val _customers = MutableStateFlow<List<Customer>>(emptyList())
     val customers: StateFlow<List<Customer>> = _customers.asStateFlow()
 
-    private val _loans = MutableStateFlow(seedLoans())
+    private val _loans = MutableStateFlow<List<Loan>>(emptyList())
     val loans: StateFlow<List<Loan>> = _loans.asStateFlow()
 
-    private val _installments = MutableStateFlow(seedInstallments())
+    private val _installments = MutableStateFlow<List<Installment>>(emptyList())
     val installments: StateFlow<List<Installment>> = _installments.asStateFlow()
 
-    private val _payments = MutableStateFlow(seedPayments())
+    private val _payments = MutableStateFlow<List<Payment>>(emptyList())
     val payments: StateFlow<List<Payment>> = _payments.asStateFlow()
 
     private val _auditLogs = MutableStateFlow<List<AuditLogEntry>>(emptyList())
@@ -41,13 +87,59 @@ object VaultRepository {
 
     var currentUserEmail: String = "owner@vaultfinance.in"
 
-    internal fun replacePartnersFromRemote(list: List<Partner>) { _partners.value = list }
-    internal fun replacePartnerTransactionsFromRemote(list: List<PartnerTransaction>) { _partnerTransactions.value = list }
-    internal fun replaceCustomersFromRemote(list: List<Customer>) { _customers.value = list }
-    internal fun replaceLoansFromRemote(list: List<Loan>) { _loans.value = list }
-    internal fun replaceInstallmentsFromRemote(list: List<Installment>) { _installments.value = list }
-    internal fun replacePaymentsFromRemote(list: List<Payment>) { _payments.value = list }
-    internal fun replaceAuditLogsFromRemote(list: List<AuditLogEntry>) { _auditLogs.value = list }
+    internal fun replacePartnersFromRemote(list: List<Partner>) {
+        val localById = _partners.value.associateBy { it.id }
+        val merged = list.map { remote ->
+            if (remote.photoUri.isBlank()) {
+                val localPhoto = localById[remote.id]?.photoUri.orEmpty()
+                if (localPhoto.isNotBlank() && File(localPhoto).exists()) remote.copy(photoUri = localPhoto) else remote
+            } else remote
+        }
+        _partners.value = merged
+        roomDb?.let { db -> ioScope.launch { db.partnerDao().replaceAll(merged.map(PartnerEntity::fromDomain)) } }
+    }
+
+    internal fun replacePartnerTransactionsFromRemote(list: List<PartnerTransaction>) {
+        _partnerTransactions.value = list
+        roomDb?.let { db -> ioScope.launch { db.partnerTransactionDao().replaceAll(list.map(PartnerTransactionEntity::fromDomain)) } }
+    }
+
+    internal fun replaceCustomersFromRemote(list: List<Customer>) {
+        val localById = _customers.value.associateBy { it.id }
+        val merged = list.map { remote ->
+            if (remote.photoUri.isBlank()) {
+                val localPhoto = localById[remote.id]?.photoUri.orEmpty()
+                if (localPhoto.isNotBlank() && File(localPhoto).exists()) remote.copy(photoUri = localPhoto) else remote
+            } else remote
+        }
+        _customers.value = merged
+        roomDb?.let { db -> ioScope.launch { db.customerDao().replaceAll(merged.map(CustomerEntity::fromDomain)) } }
+    }
+
+    internal fun replaceLoansFromRemote(list: List<Loan>) {
+        _loans.value = list
+        roomDb?.let { db ->
+            ioScope.launch {
+                val allFunding = list.flatMap { l -> l.funding.map { f -> LoanFundingEntity(l.id, f.partnerId, f.amountPaise) } }
+                db.loanDao().replaceAllLoansWithFunding(list.map(LoanEntity::fromDomain), allFunding)
+            }
+        }
+    }
+
+    internal fun replaceInstallmentsFromRemote(list: List<Installment>) {
+        _installments.value = list
+        roomDb?.let { db -> ioScope.launch { db.installmentDao().replaceAll(list.map(InstallmentEntity::fromDomain)) } }
+    }
+
+    internal fun replacePaymentsFromRemote(list: List<Payment>) {
+        _payments.value = list
+        roomDb?.let { db -> ioScope.launch { db.paymentDao().replaceAll(list.map(PaymentEntity::fromDomain)) } }
+    }
+
+    internal fun replaceAuditLogsFromRemote(list: List<AuditLogEntry>) {
+        _auditLogs.value = list
+        roomDb?.let { db -> ioScope.launch { db.auditLogDao().replaceAll(list.map(AuditLogEntity::fromDomain)) } }
+    }
 
     fun getDashboardSummary(): DashboardSummary {
         val partnerSummaries = getPartnerSummaries()
@@ -169,6 +261,7 @@ object VaultRepository {
             photoUri = photoUri.trim()
         )
         _partners.value = _partners.value + partner
+        roomDb?.let { db -> ioScope.launch { db.partnerDao().upsert(PartnerEntity.fromDomain(partner)) } }
         FirebaseSync.savePartner(partner)
         FirebaseSync.logEvent("partner_created")
         logAudit("partner", id, "create", null, "name=${partner.name}")
@@ -196,15 +289,20 @@ object VaultRepository {
     ): Result<Unit> {
         val existing = _partners.value.find { it.id == partnerId }
             ?: return Result.failure(IllegalArgumentException("Partner not found"))
+        val newPhotoUri = photoUri?.trim() ?: existing.photoUri
+        if (photoUri != null && existing.photoUri.isNotBlank() && existing.photoUri != newPhotoUri) {
+            PhotoStorageManager.deletePhotoFileAsync(ioScope, existing.photoUri)
+        }
         val updated = existing.copy(
             name = name.trim(),
             phone = phone.trim(),
             address = address.trim(),
             joinedOn = joinedOn.ifBlank { existing.joinedOn },
             notes = notes.trim(),
-            photoUri = photoUri?.trim() ?: existing.photoUri
+            photoUri = newPhotoUri
         )
         _partners.value = _partners.value.map { if (it.id == partnerId) updated else it }
+        roomDb?.let { db -> ioScope.launch { db.partnerDao().upsert(PartnerEntity.fromDomain(updated)) } }
         FirebaseSync.savePartner(updated)
         logAudit("partner", partnerId, "update", "name=${existing.name},phone=${existing.phone}", "name=${updated.name},phone=${updated.phone}")
         return Result.success(Unit)
@@ -220,6 +318,8 @@ object VaultRepository {
             return Result.failure(IllegalArgumentException("Cannot delete partner with active loans. Close active loans first."))
         }
         _partners.value = _partners.value.filterNot { it.id == partnerId }
+        PhotoStorageManager.deletePhotoFileAsync(ioScope, existing.photoUri)
+        roomDb?.let { db -> ioScope.launch { db.partnerDao().deleteById(partnerId) } }
         FirebaseSync.deletePartner(partnerId)
         logAudit("partner", partnerId, "delete", "name=${existing.name}", "deleted")
         return Result.success(Unit)
@@ -249,6 +349,7 @@ object VaultRepository {
         val txId = "ptx-${UUID.randomUUID().toString().take(8)}"
         val tx = PartnerTransaction(txId, partnerId, type, amountPaise, date, note.trim())
         _partnerTransactions.value = listOf(tx) + _partnerTransactions.value
+        roomDb?.let { db -> ioScope.launch { db.partnerTransactionDao().upsert(PartnerTransactionEntity.fromDomain(tx)) } }
         FirebaseSync.savePartnerTransaction(tx)
         FirebaseSync.logEvent("partner_tx_recorded", "type" to type.name)
         logAudit("partner_transaction", txId, "create", null, "type=$type,amount=$amountPaise")
@@ -269,6 +370,7 @@ object VaultRepository {
             }
         }
         _partnerTransactions.value = _partnerTransactions.value.filterNot { it.id == txId }
+        roomDb?.let { db -> ioScope.launch { db.partnerTransactionDao().deleteById(txId) } }
         FirebaseSync.deletePartnerTransaction(txId)
         logAudit("partner_transaction", txId, "delete", "type=${tx.type},amount=${tx.amountPaise}", "deleted")
         return Result.success(Unit)
@@ -302,6 +404,7 @@ object VaultRepository {
             photoUri = photoUri.trim()
         )
         _customers.value = _customers.value + customer
+        roomDb?.let { db -> ioScope.launch { db.customerDao().upsert(CustomerEntity.fromDomain(customer)) } }
         FirebaseSync.saveCustomer(customer)
         FirebaseSync.logEvent("customer_created")
         logAudit("customer", id, "create", null, "partner=$partnerId,name=${customer.name},guarantor=${customer.guarantorName}")
@@ -320,6 +423,10 @@ object VaultRepository {
     ): Result<Unit> {
         val existing = _customers.value.find { it.id == customerId }
             ?: return Result.failure(IllegalArgumentException("Customer not found"))
+        val newPhotoUri = photoUri?.trim() ?: existing.photoUri
+        if (photoUri != null && existing.photoUri.isNotBlank() && existing.photoUri != newPhotoUri) {
+            PhotoStorageManager.deletePhotoFileAsync(ioScope, existing.photoUri)
+        }
         val updated = existing.copy(
             partnerId = partnerId.ifBlank { existing.partnerId },
             name = name.trim(),
@@ -327,9 +434,10 @@ object VaultRepository {
             address = address.trim(),
             guarantorName = guarantorName.trim(),
             guarantorPhone = guarantorPhone.trim(),
-            photoUri = photoUri?.trim() ?: existing.photoUri
+            photoUri = newPhotoUri
         )
         _customers.value = _customers.value.map { if (it.id == customerId) updated else it }
+        roomDb?.let { db -> ioScope.launch { db.customerDao().upsert(CustomerEntity.fromDomain(updated)) } }
         FirebaseSync.saveCustomer(updated)
         logAudit("customer", customerId, "update", "name=${existing.name}", "partner=${updated.partnerId},name=${updated.name},guarantor=${updated.guarantorName}")
         return Result.success(Unit)
@@ -342,6 +450,8 @@ object VaultRepository {
             return Result.failure(IllegalArgumentException("Customer has loan history. Archive the customer to retain its records."))
         }
         _customers.value = _customers.value.filterNot { it.id == customerId }
+        PhotoStorageManager.deletePhotoFileAsync(ioScope, existing.photoUri)
+        roomDb?.let { db -> ioScope.launch { db.customerDao().deleteById(customerId) } }
         FirebaseSync.deleteCustomer(customerId)
         logAudit("customer", customerId, "delete", "name=${existing.name}", "deleted")
         return Result.success(Unit)
@@ -355,6 +465,7 @@ object VaultRepository {
         _customers.value = _customers.value.map {
             if (it.id == customerId) updated else it
         }
+        roomDb?.let { db -> ioScope.launch { db.customerDao().upsert(CustomerEntity.fromDomain(updated)) } }
         FirebaseSync.saveCustomer(updated)
         logAudit("customer", customerId, "archive", "name=${existing.name}", "archived")
         return Result.success(Unit)
@@ -368,6 +479,7 @@ object VaultRepository {
         _customers.value = _customers.value.map {
             if (it.id == customerId) updated else it
         }
+        roomDb?.let { db -> ioScope.launch { db.customerDao().upsert(CustomerEntity.fromDomain(updated)) } }
         FirebaseSync.saveCustomer(updated)
         logAudit("customer", customerId, "restore", "name=${existing.name}", "active")
         return Result.success(Unit)
@@ -475,6 +587,15 @@ object VaultRepository {
             )
         }
         _installments.value = _installments.value + schedule
+        roomDb?.let { db ->
+            ioScope.launch {
+                db.loanDao().upsertLoanWithFunding(
+                    LoanEntity.fromDomain(loan),
+                    loan.funding.map { LoanFundingEntity(loan.id, it.partnerId, it.amountPaise) }
+                )
+                db.installmentDao().upsertAll(schedule.map(InstallmentEntity::fromDomain))
+            }
+        }
         FirebaseSync.saveLoan(loan)
         schedule.forEach { FirebaseSync.saveInstallment(it) }
         FirebaseSync.logEvent("loan_created", "repayment_type" to repaymentType.name)
@@ -523,6 +644,16 @@ object VaultRepository {
         }
         val oldInstIds = _installments.value.filter { it.loanId == loanId }.map { it.id }
         _installments.value = _installments.value.filterNot { it.loanId == loanId } + newSchedule
+        roomDb?.let { db ->
+            ioScope.launch {
+                db.loanDao().upsertLoanWithFunding(
+                    LoanEntity.fromDomain(updated),
+                    updated.funding.map { LoanFundingEntity(updated.id, it.partnerId, it.amountPaise) }
+                )
+                db.installmentDao().deleteByLoanId(loanId)
+                db.installmentDao().upsertAll(newSchedule.map(InstallmentEntity::fromDomain))
+            }
+        }
         FirebaseSync.saveLoan(updated)
         oldInstIds.forEach { FirebaseSync.deleteInstallment(it) }
         newSchedule.forEach { FirebaseSync.saveInstallment(it) }
@@ -542,6 +673,7 @@ object VaultRepository {
         }
         val closed = loan.copy(status = LoanStatus.CLOSED)
         _loans.value = _loans.value.map { if (it.id == loanId) closed else it }
+        roomDb?.let { db -> ioScope.launch { db.loanDao().upsertLoan(LoanEntity.fromDomain(closed)) } }
         FirebaseSync.saveLoan(closed)
         FirebaseSync.logEvent("loan_closed")
         logAudit("loan", loanId, "update", "status=${loan.status}", "status=CLOSED")
@@ -558,6 +690,12 @@ object VaultRepository {
         }
         _installments.value = _installments.value.filterNot { it.loanId == loanId }
         _loans.value = _loans.value.filterNot { it.id == loanId }
+        roomDb?.let { db ->
+            ioScope.launch {
+                db.installmentDao().deleteByLoanId(loanId)
+                db.loanDao().deleteLoanWithFunding(loanId)
+            }
+        }
         loanInstIds.forEach { FirebaseSync.deleteInstallment(it) }
         FirebaseSync.deleteLoan(loanId)
         logAudit("loan", loanId, "delete", "principal=${loan.principalPaise}", "deleted")
@@ -592,6 +730,12 @@ object VaultRepository {
         _installments.value = _installments.value.map {
             if (it.id == installmentId) updatedInst else it
         }
+        roomDb?.let { db ->
+            ioScope.launch {
+                db.paymentDao().upsert(PaymentEntity.fromDomain(payment))
+                db.installmentDao().upsert(InstallmentEntity.fromDomain(updatedInst))
+            }
+        }
         FirebaseSync.savePayment(payment)
         FirebaseSync.saveInstallment(updatedInst)
         FirebaseSync.logEvent("payment_recorded", "mode" to mode.name)
@@ -614,6 +758,12 @@ object VaultRepository {
                 val newStatus = if (newPaid == 0L) InstallmentStatus.PENDING else InstallmentStatus.PARTIAL
                 inst.copy(paidPaise = newPaid, status = newStatus).also { updatedInst = it }
             } else inst
+        }
+        roomDb?.let { db ->
+            ioScope.launch {
+                db.paymentDao().upsert(PaymentEntity.fromDomain(reversedPay))
+                updatedInst?.let { db.installmentDao().upsert(InstallmentEntity.fromDomain(it)) }
+            }
         }
         FirebaseSync.savePayment(reversedPay)
         updatedInst?.let { FirebaseSync.saveInstallment(it) }
@@ -659,6 +809,7 @@ object VaultRepository {
             timestamp = "2026-12-09 17:15"
         )
         _auditLogs.value = listOf(entry) + _auditLogs.value
+        roomDb?.let { db -> ioScope.launch { db.auditLogDao().upsert(AuditLogEntity.fromDomain(entry)) } }
         FirebaseSync.saveAuditLog(entry)
     }
 
@@ -679,82 +830,4 @@ object VaultRepository {
             )
         }
     }
-
-    private fun seedPartners() = listOf(
-        Partner("p-1", "Murugan K.", "+91 98401 22410", "Erode", "2023-01-10", true, "Founding pool partner"),
-        Partner("p-2", "Selvam R.", "+91 98401 22411", "Coimbatore", "2023-02-15", true, ""),
-        Partner("p-3", "Lakshmi P.", "+91 98401 22412", "Trichy", "2023-03-01", true, ""),
-        Partner("p-4", "Velayudham N.", "+91 98401 22413", "Madurai", "2023-04-05", true, "")
-    )
-
-    private fun seedPartnerTransactions() = listOf(
-        PartnerTransaction("ptx-1", "p-1", PartnerTxType.CONTRIBUTION, MoneyFormatter.rupeesToPaise(250_000L), "2023-01-10", "Initial pool"),
-        PartnerTransaction("ptx-2", "p-2", PartnerTxType.CONTRIBUTION, MoneyFormatter.rupeesToPaise(150_000L), "2023-02-15", "Initial pool"),
-        PartnerTransaction("ptx-3", "p-3", PartnerTxType.CONTRIBUTION, MoneyFormatter.rupeesToPaise(120_000L), "2023-03-01", "Initial pool"),
-        PartnerTransaction("ptx-4", "p-4", PartnerTxType.CONTRIBUTION, MoneyFormatter.rupeesToPaise(180_000L), "2023-04-05", "Initial pool")
-    )
-
-    private fun seedCustomers() = listOf(
-        Customer("c-1", "p-1", "Karthik Sundaram", "+91 98422 10482", "Erode Main Rd", "Ramesh Babu", "+91 98422 99102"),
-        Customer("c-2", "p-2", "Meenakshi Traders", "+91 91234 56781", "KK Nagar, Madurai", "Ravi Kumar", "+91 91234 56788"),
-        Customer("c-3", "p-3", "Senthil Hardware", "+91 94431 88210", "RS Puram, Coimbatore", "Arunachalam", "+91 94431 88211"),
-        Customer("c-4", "p-1", "Bala Textiles", "+91 98422 77310", "Perundurai, Erode", "Siva Kumar", "+91 98422 77311")
-    )
-
-    private fun seedLoans() = listOf(
-        Loan("l-1", "c-1", MoneyFormatter.rupeesToPaise(100_000L), 2.0, 10, RepaymentType.MONTHLY_INTEREST_PRINCIPAL_END, "2026-10-01", LoanStatus.ACTIVE, listOf(LoanFunding("p-1", MoneyFormatter.rupeesToPaise(100_000L))), "Ramesh Babu", "+91 98422 99102", "Brother"),
-        Loan("l-2", "c-2", MoneyFormatter.rupeesToPaise(50_000L), 2.0, 6, RepaymentType.EMI, "2026-11-01", LoanStatus.ACTIVE, listOf(LoanFunding("p-2", MoneyFormatter.rupeesToPaise(50_000L))), "Ravi Kumar", "+91 91234 56788", "Business Partner"),
-        Loan("l-3", "c-3", MoneyFormatter.rupeesToPaise(80_000L), 2.0, 8, RepaymentType.MONTHLY_INTEREST_PRINCIPAL_END, "2026-11-05", LoanStatus.ACTIVE, listOf(LoanFunding("p-3", MoneyFormatter.rupeesToPaise(80_000L))), "Arunachalam", "+91 94431 88211", "Father")
-    )
-
-    private fun seedInstallments(): List<Installment> {
-        val l1 = FinanceCalculator.generateSchedule(MoneyFormatter.rupeesToPaise(100_000L), 2.0, 10, "2026-10-01", RepaymentType.MONTHLY_INTEREST_PRINCIPAL_END)
-            .mapIndexed { idx, s ->
-                Installment(
-                    id = "inst-l1-${idx + 1}",
-                    loanId = "l-1",
-                    installmentNo = s.installmentNo,
-                    dueDate = s.dueDateIso,
-                    principalDuePaise = s.principalDuePaise,
-                    interestDuePaise = s.interestDuePaise,
-                    paidPaise = if (idx == 0) s.totalDuePaise else 0L,
-                    status = when (idx) {
-                        0 -> InstallmentStatus.PAID
-                        1 -> InstallmentStatus.OVERDUE
-                        else -> InstallmentStatus.PENDING
-                    }
-                )
-            }
-        val l2 = FinanceCalculator.generateSchedule(MoneyFormatter.rupeesToPaise(50_000L), 2.0, 6, "2026-11-01", RepaymentType.EMI)
-            .mapIndexed { idx, s ->
-                Installment(
-                    id = "inst-l2-${idx + 1}",
-                    loanId = "l-2",
-                    installmentNo = s.installmentNo,
-                    dueDate = s.dueDateIso,
-                    principalDuePaise = s.principalDuePaise,
-                    interestDuePaise = s.interestDuePaise,
-                    status = InstallmentStatus.PENDING
-                )
-            }
-        val l3 = FinanceCalculator.generateSchedule(MoneyFormatter.rupeesToPaise(80_000L), 2.0, 8, "2026-11-05", RepaymentType.MONTHLY_INTEREST_PRINCIPAL_END)
-            .mapIndexed { idx, s ->
-                Installment(
-                    id = "inst-l3-${idx + 1}",
-                    loanId = "l-3",
-                    installmentNo = s.installmentNo,
-                    dueDate = s.dueDateIso,
-                    principalDuePaise = s.principalDuePaise,
-                    interestDuePaise = s.interestDuePaise,
-                    paidPaise = if (idx == 0) s.totalDuePaise else 0L,
-                    status = if (idx == 0) InstallmentStatus.PAID else InstallmentStatus.PENDING
-                )
-            }
-        return l1 + l2 + l3
-    }
-
-    private fun seedPayments() = listOf(
-        Payment("pay-1", "inst-l1-1", "2026-11-01", MoneyFormatter.rupeesToPaise(2_000L), PaymentMode.UPI, "On time"),
-        Payment("pay-2", "inst-l3-1", "2026-12-05", MoneyFormatter.rupeesToPaise(1_600L), PaymentMode.CASH, "Collected at shop")
-    )
 }

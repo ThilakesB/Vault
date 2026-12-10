@@ -135,7 +135,18 @@ class FinanceCalculationsTest {
 
     @Test
     fun `overpayment is rejected without changing installment or payment history`() {
-        val installment = VaultRepository.installments.value.first { it.remainingPaise > 0L }
+        val partner = VaultRepository.addPartner("Overpay Partner", "9999933333", "Salem", initialContributionPaise = MoneyFormatter.rupeesToPaise(50_000L))
+        val customer = VaultRepository.addCustomer(partner.id, "Overpay Customer", "9999944444", "Salem", "", "")
+        val loan = VaultRepository.createLoan(
+            customerId = customer.id,
+            partnerId = partner.id,
+            principalPaise = MoneyFormatter.rupeesToPaise(10_000L),
+            ratePercentMonthly = 2.0,
+            tenureMonths = 5,
+            startDate = "2026-12-09",
+            repaymentType = RepaymentType.EMI
+        ).getOrThrow()
+        val installment = VaultRepository.installments.value.first { it.loanId == loan.id && it.remainingPaise > 0L }
         val paidBefore = installment.paidPaise
         val paymentCountBefore = VaultRepository.payments.value.size
 
@@ -150,6 +161,10 @@ class FinanceCalculationsTest {
         assertTrue(result.isFailure)
         assertEquals(paidBefore, VaultRepository.installments.value.first { it.id == installment.id }.paidPaise)
         assertEquals(paymentCountBefore, VaultRepository.payments.value.size)
+
+        VaultRepository.deleteLoan(loan.id)
+        VaultRepository.deleteCustomer(customer.id)
+        VaultRepository.deletePartner(partner.id)
     }
 
     @Test

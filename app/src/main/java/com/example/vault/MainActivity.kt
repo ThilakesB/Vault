@@ -44,6 +44,7 @@ class MainActivity : FragmentActivity() {
             WindowManager.LayoutParams.FLAG_SECURE
         )
         enableEdgeToEdge()
+        VaultRepository.initialize(applicationContext)
         FirebaseSync.initialize(applicationContext)
         val securityStore = VaultSecurityStore(this)
 

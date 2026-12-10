@@ -18,9 +18,11 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.vault.data.VaultRepository
+import com.example.vault.data.local.PhotoCategory
 import com.example.vault.domain.InstallmentStatus
 import com.example.vault.domain.LoanStatus
 import com.example.vault.domain.MoneyFormatter
@@ -110,6 +112,30 @@ fun CustomerListScreen(
                 }
             }
 
+            if (filtered.isEmpty()) {
+                item {
+                    StitchCard(Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.PersonSearch, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(32.dp))
+                            Text(
+                                text = if (search.isNotBlank()) "No matching customers" else "No customers in ${filter.name.lowercase()}",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = if (search.isNotBlank()) "Try a different name or phone number." else "Tap Add above to register a borrower.",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
             items(filtered) { cust ->
                 val custLoans = loans.filter { it.customerId == cust.id && it.status == LoanStatus.ACTIVE }
                 val outstanding = custLoans.sumOf { it.principalPaise }
@@ -120,31 +146,64 @@ fun CustomerListScreen(
                     } ?: "Unassigned"
 
                 StitchCard(Modifier.fillMaxWidth().clickable { onOpenCustomer(cust.id) }) {
-                    Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            ProfileAvatar(name = cust.name, photoUri = cust.photoUri, size = 44.dp)
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(cust.name, fontSize = 18.sp, fontWeight = FontWeight.Medium)
-                                PhoneClickRow(label = cust.name, phoneNumber = cust.phone)
-                                Text(
-                                    text = if (hasOverdue) "OVERDUE · VIA ${partnerName.uppercase()}" else "VIA ${partnerName.uppercase()}",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (hasOverdue) StatusRed else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ProfileAvatar(name = cust.name, photoUri = cust.photoUri, size = 44.dp)
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = cust.name,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            PhoneClickRow(
+                                label = cust.name,
+                                phoneNumber = cust.phone,
+                                fontSize = 13.sp,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                text = if (hasOverdue) "OVERDUE · VIA ${partnerName.uppercase()}" else "VIA ${partnerName.uppercase()}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                color = if (hasOverdue) StatusRed else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("${MoneyFormatter.formatPaise(outstanding)} →", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "${MoneyFormatter.formatPaise(outstanding)} →",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                             if (cust.archived) {
                                 TextButton(
                                     onClick = {
                                         VaultRepository.restoreCustomer(cust.id)
                                             .onFailure { customerActionError = it.message }
-                                    }
-                                ) { Text("RESTORE") }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                ) { Text("RESTORE", fontSize = 11.sp) }
                             } else {
-                                IconButton(onClick = { pendingArchiveCustomerId = cust.id }) {
+                                IconButton(
+                                    onClick = { pendingArchiveCustomerId = cust.id },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
                                     Icon(Icons.Default.Archive, contentDescription = "Archive ${cust.name}", tint = StatusRed, modifier = Modifier.size(18.dp))
                                 }
                             }
@@ -263,12 +322,35 @@ fun CustomerProfileScreen(
         ) {
             // Header
             item {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     ProfileAvatar(name = customer.name, photoUri = customer.photoUri, size = 52.dp)
-                    Column {
-                        Text(customer.name, fontSize = 24.sp, fontWeight = FontWeight.Medium)
-                        Text(customer.address.ifBlank { "No address" }, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        PhoneClickRow(label = customer.name, phoneNumber = customer.phone)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = customer.name,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = customer.address.ifBlank { "No address" },
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        PhoneClickRow(
+                            label = customer.name,
+                            phoneNumber = customer.phone,
+                            fontSize = 14.sp,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
             }
@@ -447,6 +529,7 @@ fun AddEditCustomerScreen(
                 PhotoPickerRow(
                     label = "Customer Photo",
                     photoUri = photoUri,
+                    category = PhotoCategory.CUSTOMERS,
                     onPhotoPicked = { photoUri = it }
                 )
             }

@@ -2,6 +2,7 @@ package com.example.vault.data
 
 import android.content.Context
 import android.os.Bundle
+import android.util.Log
 import com.example.vault.domain.InstallmentStatus
 import com.example.vault.domain.LoanStatus
 import com.example.vault.domain.PartnerTxType
@@ -72,7 +73,11 @@ object FirebaseSync {
             }
         }
 
-        db.collection("partners").addSnapshotListener { snap, _ ->
+        db.collection("partners").addSnapshotListener { snap, err ->
+            if (err != null) {
+                Log.w("FirebaseSync", "partners listener error", err)
+                return@addSnapshotListener
+            }
             if (snap != null && !snap.isEmpty) {
                 val list = snap.documents.mapNotNull { doc ->
                     val name = doc.getString("name") ?: return@mapNotNull null
@@ -92,7 +97,11 @@ object FirebaseSync {
             }
         }
 
-        db.collection("partner_transactions").addSnapshotListener { snap, _ ->
+        db.collection("partner_transactions").addSnapshotListener { snap, err ->
+            if (err != null) {
+                Log.w("FirebaseSync", "partner_transactions listener error", err)
+                return@addSnapshotListener
+            }
             if (snap != null && !snap.isEmpty) {
                 val list = snap.documents.mapNotNull { doc ->
                     val partnerId = doc.getString("partnerId") ?: return@mapNotNull null
@@ -111,7 +120,11 @@ object FirebaseSync {
             }
         }
 
-        db.collection("customers").addSnapshotListener { snap, _ ->
+        db.collection("customers").addSnapshotListener { snap, err ->
+            if (err != null) {
+                Log.w("FirebaseSync", "customers listener error", err)
+                return@addSnapshotListener
+            }
             if (snap != null && !snap.isEmpty) {
                 val list = snap.documents.mapNotNull { doc ->
                     val name = doc.getString("name") ?: return@mapNotNull null

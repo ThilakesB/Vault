@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -274,6 +275,7 @@ fun DashboardScreen(
     val partners by VaultRepository.partners.collectAsState()
     val txs by VaultRepository.partnerTransactions.collectAsState()
     val customers by VaultRepository.customers.collectAsState()
+    var showExportDialog by remember { mutableStateOf(false) }
 
     val summary = remember(loans, installments, payments, partners, txs) {
         VaultRepository.getDashboardSummary()
@@ -313,6 +315,22 @@ fun DashboardScreen(
                     subtitle = "${String.format(Locale.US, "%.0f", summary.utilizationPercent)}% utilization across ${summary.activeLoansCount} active loans.",
                     onClick = onOpenPartnersTab
                 )
+            }
+
+            item {
+                StitchCard(Modifier.fillMaxWidth().clickable { showExportDialog = true }) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("EXPORT REPORT", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = StitchVermilion)
+                            Text("Download 6-sheet Excel (.xlsx) or Loans CSV", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        }
+                        Icon(Icons.Default.Download, contentDescription = "Export Report", tint = StitchVermilion)
+                    }
+                }
             }
 
             // 3. Secondary Capital Split: Lent Out (Mist) & Available (Surface)
@@ -438,5 +456,9 @@ fun DashboardScreen(
                 }
             }
         }
+    }
+
+    if (showExportDialog) {
+        ExportReportDialog(onDismiss = { showExportDialog = false })
     }
 }

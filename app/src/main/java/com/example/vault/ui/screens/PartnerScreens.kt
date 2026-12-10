@@ -18,9 +18,11 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.vault.data.VaultRepository
+import com.example.vault.data.local.PhotoCategory
 import com.example.vault.domain.LoanStatus
 import com.example.vault.domain.MoneyFormatter
 import com.example.vault.domain.PartnerTxType
@@ -104,40 +106,87 @@ fun PartnerListScreen(
                     }
                 }
             }
-            items(summaries) { item ->
-                val initials = item.partner.name.split(" ").mapNotNull { it.firstOrNull()?.uppercaseChar() }.take(2).joinToString("")
-                val utilFraction = if (item.holdingPaise > 0) (item.lentOutPaise.toFloat() / item.holdingPaise.toFloat()).coerceIn(0f, 1f) else 0f
+            if (summaries.isEmpty()) {
+                item {
+                    StitchCard(Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Group, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(32.dp))
+                            Text("No partners yet", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                "Tap Add above to register a pool partner.",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(summaries) { item ->
+                    val utilFraction = if (item.holdingPaise > 0) (item.lentOutPaise.toFloat() / item.holdingPaise.toFloat()).coerceIn(0f, 1f) else 0f
 
-                StitchCard(Modifier.fillMaxWidth().clickable { onOpenPartner(item.partner.id) }) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                ProfileAvatar(
-                                    name = item.partner.name,
-                                    photoUri = item.partner.photoUri,
-                                    size = 44.dp
-                                )
-                                Column {
-                                    Text(item.partner.name, fontSize = 18.sp, fontWeight = FontWeight.Medium)
-                                    val sub = if (item.overduePaise > 0L)
-                                        "SHARE ${String.format(Locale.US, "%.2f%%", item.sharePercent)} · OVERDUE"
-                                    else
-                                        "SHARE ${String.format(Locale.US, "%.2f%%", item.sharePercent)} · ${item.customerCount} CUSTOMERS"
-                                    Text(sub, fontSize = 11.sp, color = if (item.overduePaise > 0L) StatusRed else MaterialTheme.colorScheme.onSurfaceVariant)
+                    StitchCard(Modifier.fillMaxWidth().clickable { onOpenPartner(item.partner.id) }) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    ProfileAvatar(
+                                        name = item.partner.name,
+                                        photoUri = item.partner.photoUri,
+                                        size = 44.dp
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = item.partner.name,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val sub = if (item.overduePaise > 0L)
+                                            "SHARE ${String.format(Locale.US, "%.2f%%", item.sharePercent)} · OVERDUE"
+                                        else
+                                            "SHARE ${String.format(Locale.US, "%.2f%%", item.sharePercent)} · ${item.customerCount} CUSTOMERS"
+                                        Text(
+                                            text = sub,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                            color = if (item.overduePaise > 0L) StatusRed else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = MoneyFormatter.formatPaise(item.availableBalancePaise),
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    Text("AVAILABLE", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(MoneyFormatter.formatPaise(item.availableBalancePaise), fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                                Text("AVAILABLE", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Box(Modifier.fillMaxWidth().height(6.dp).background(MaterialTheme.colorScheme.background)) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth(utilFraction)
+                                        .fillMaxHeight()
+                                        .background(if (item.overduePaise > 0L) StitchVermilion else MaterialTheme.colorScheme.onSurface)
+                                )
                             }
-                        }
-                        Box(Modifier.fillMaxWidth().height(6.dp).background(MaterialTheme.colorScheme.background)) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth(utilFraction)
-                                    .fillMaxHeight()
-                                    .background(if (item.overduePaise > 0L) StitchVermilion else MaterialTheme.colorScheme.onSurface)
-                            )
                         }
                     }
                 }
@@ -210,17 +259,42 @@ fun PartnerProfileScreen(
         ) {
             // Header
             item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
                         ProfileAvatar(
                             name = summary.partner.name,
                             photoUri = summary.partner.photoUri,
                             size = 52.dp
                         )
-                        Column {
-                            Text(summary.partner.name, fontSize = 24.sp, fontWeight = FontWeight.Medium)
-                            Text("JOINED ${summary.partner.joinedOn}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            PhoneClickRow(label = summary.partner.name, phoneNumber = summary.partner.phone)
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = summary.partner.name,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "JOINED ${summary.partner.joinedOn}",
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            PhoneClickRow(
+                                label = summary.partner.name,
+                                phoneNumber = summary.partner.phone,
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
                     Surface(color = StitchVermilion) {
@@ -228,6 +302,8 @@ fun PartnerProfileScreen(
                             "${String.format(Locale.US, "%.2f%%", summary.sharePercent)} SHARE",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
                             color = StitchInk,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
@@ -488,6 +564,7 @@ fun AddEditPartnerScreen(
                 PhotoPickerRow(
                     label = "Partner Photo",
                     photoUri = photoUri,
+                    category = PhotoCategory.PARTNERS,
                     onPhotoPicked = { photoUri = it }
                 )
             }

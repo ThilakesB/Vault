@@ -809,6 +809,7 @@ fun MoreScreen(
     var showChangePinDialog by remember { mutableStateOf(false) }
     var securityMessage by remember { mutableStateOf<String?>(null) }
     var firebaseSyncStatus by remember { mutableStateOf<String?>(null) }
+    var showExportDialog by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         StitchTopBar(onLockClick = onLockClick)
@@ -838,6 +839,9 @@ fun MoreScreen(
                         StitchCard(Modifier.weight(1f).clickable(onClick = onLockClick), containerColor = StitchVermilion, hasBorder = false) {
                             Text("Lock Vault →", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = StitchInk, modifier = Modifier.padding(16.dp))
                         }
+                    }
+                    StitchCard(Modifier.fillMaxWidth().clickable { showExportDialog = true }) {
+                        Text("Export Report (Excel .xlsx / CSV) →", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = StitchVermilion, modifier = Modifier.padding(16.dp))
                     }
                     StitchCard(
                         Modifier.fillMaxWidth().clickable {
@@ -969,5 +973,9 @@ fun MoreScreen(
             },
             dismissButton = { TextButton(onClick = { showChangePinDialog = false }) { Text("CANCEL") } }
         )
+    }
+
+    if (showExportDialog) {
+        ExportReportDialog(onDismiss = { showExportDialog = false })
     }
 }

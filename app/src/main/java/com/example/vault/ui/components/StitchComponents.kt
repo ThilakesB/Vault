@@ -1,37 +1,42 @@
 package com.example.vault.ui.components
 
+import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -43,11 +48,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.example.vault.data.local.PhotoCategory
+import com.example.vault.data.local.PhotoStorageManager
+import kotlinx.coroutines.launch
 import java.io.File
-import java.io.FileOutputStream
-import java.util.UUID
 import com.example.vault.domain.MoneyFormatter
 import com.example.vault.domain.PartnerShareSlice
 import com.example.vault.ui.theme.StatusAmber
@@ -443,45 +451,43 @@ fun StitchBottomBar(
 fun PhoneClickRow(
     label: String,
     phoneNumber: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    fontSize: androidx.compose.ui.unit.TextUnit = 13.sp
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     Row(
         modifier = modifier
             .clickable(enabled = phoneNumber.isNotBlank()) { openPhoneDialer(context, phoneNumber) }
-            .padding(vertical = 4.dp),
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Icon(Icons.Default.Call, contentDescription = "Call $label", modifier = Modifier.size(16.dp), tint = StitchVermilion)
+        Icon(Icons.Default.Call, contentDescription = "Call $label", modifier = Modifier.size(14.dp), tint = StitchVermilion)
         Text(
             text = if (phoneNumber.isNotBlank()) phoneNumber else "No phone",
-            fontSize = 14.sp,
+            fontSize = fontSize,
             fontWeight = FontWeight.Medium,
-            color = if (phoneNumber.isNotBlank()) StitchVermilion else MaterialTheme.colorScheme.onSurfaceVariant
+            maxLines = 1,
+            softWrap = false,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            color = if (phoneNumber.isNotBlank()) StitchVermilion else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f, fill = false)
         )
     }
 }
 
-private fun savePickedPhotoToInternalStorage(context: Context, uri: Uri): String? {
-    return runCatching {
-        val photosDir = File(context.filesDir, "photos").apply { mkdirs() }
-        val outFile = File(photosDir, "${UUID.randomUUID()}.jpg")
-        val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream)
-        } ?: return null
-        val maxSide = 512
-        val scale = minOf(maxSide.toFloat() / decoded.width, maxSide.toFloat() / decoded.height, 1f)
-        val scaled = if (scale < 1f) {
-            Bitmap.createScaledBitmap(decoded, (decoded.width * scale).toInt().coerceAtLeast(1), (decoded.height * scale).toInt().coerceAtLeast(1), true)
-        } else {
-            decoded
-        }
-        FileOutputStream(outFile).use { out ->
-            scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
-        }
-        outFile.absolutePath
-    }.getOrNull()
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+private fun openAppSettings(context: Context) {
+    val intent = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.fromParts("package", context.packageName, null)
+    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { context.startActivity(intent) }
 }
 
 @Composable
@@ -491,46 +497,59 @@ fun ProfileAvatar(
     size: Dp = 44.dp
 ) {
     val context = LocalContext.current
-    val imageBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = photoUri) {
-        value = if (photoUri.isBlank()) null else withContext(Dispatchers.IO) {
-            runCatching {
-                val file = File(photoUri)
-                if (file.exists()) {
-                    BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
-                } else {
-                    context.contentResolver.openInputStream(Uri.parse(photoUri))?.use {
-                        BitmapFactory.decodeStream(it)?.asImageBitmap()
-                    }
-                }
-            }.getOrNull()
-        }
-    }
-
     val initials = name.split(" ")
         .mapNotNull { it.firstOrNull()?.uppercaseChar() }
         .take(2)
         .joinToString("")
         .ifBlank { "?" }
 
-    val loaded = imageBitmap
-    if (loaded != null) {
-        Image(
-            bitmap = loaded,
+    val modelData: Any? = remember(photoUri) {
+        if (photoUri.isBlank()) null
+        else {
+            val file = File(photoUri)
+            if (file.exists()) file else Uri.parse(photoUri)
+        }
+    }
+
+    var loadFailed by remember(photoUri) { mutableStateOf(false) }
+
+    if (modelData != null && !loadFailed) {
+        AsyncImage(
+            model = ImageRequest.Builder(context)
+                .data(modelData)
+                .crossfade(true)
+                .build(),
             contentDescription = "$name photo",
             contentScale = ContentScale.Crop,
-            modifier = Modifier.size(size)
+            onError = { loadFailed = true },
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
         )
     } else {
         Box(
-            modifier = Modifier.size(size).background(MaterialTheme.colorScheme.primary),
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = initials,
-                color = MaterialTheme.colorScheme.onPrimary,
-                fontSize = (size.value * 0.4f).sp,
-                fontWeight = FontWeight.Medium
-            )
+            if (initials == "?") {
+                Icon(
+                    imageVector = Icons.Default.Person,
+                    contentDescription = "$name placeholder",
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(size * 0.55f)
+                )
+            } else {
+                Text(
+                    text = initials,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    fontSize = (size.value * 0.38f).sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
         }
     }
 }
@@ -539,61 +558,244 @@ fun ProfileAvatar(
 fun PhotoPickerRow(
     label: String,
     photoUri: String,
+    category: PhotoCategory = PhotoCategory.CUSTOMERS,
     onPhotoPicked: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val launcher = rememberLauncherForActivityResult(
+    val scope = rememberCoroutineScope()
+
+    var showSourceDialog by remember { mutableStateOf(false) }
+    var showCameraRationaleDialog by remember { mutableStateOf(false) }
+    var showPermanentlyDeniedDialog by remember { mutableStateOf(false) }
+    var permissionMessage by remember { mutableStateOf<String?>(null) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraFile by remember { mutableStateOf<File?>(null) }
+    var isSavingPhoto by remember { mutableStateOf(false) }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val capturedUri = pendingCameraUri
+        val tempFile = pendingCameraFile
+        pendingCameraUri = null
+        pendingCameraFile = null
+        if (success && capturedUri != null) {
+            isSavingPhoto = true
+            scope.launch {
+                val savedPath = PhotoStorageManager.savePhotoFromUri(context, capturedUri, category)
+                tempFile?.delete()
+                isSavingPhoto = false
+                if (savedPath != null) {
+                    onPhotoPicked(savedPath)
+                } else {
+                    permissionMessage = "Could not save photo. Using placeholder avatar."
+                }
+            }
+        } else {
+            tempFile?.delete()
+        }
+    }
+
+    val galleryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            val savedPath = savePickedPhotoToInternalStorage(context, uri)
-            if (savedPath != null) {
-                onPhotoPicked(savedPath)
+            isSavingPhoto = true
+            scope.launch {
+                val savedPath = PhotoStorageManager.savePhotoFromUri(context, uri, category)
+                isSavingPhoto = false
+                if (savedPath != null) {
+                    onPhotoPicked(savedPath)
+                } else {
+                    permissionMessage = "Could not load selected image."
+                }
             }
         }
     }
 
-    StitchCard(Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (photoUri.isNotBlank()) {
-                    ProfileAvatar(name = label, photoUri = photoUri, size = 48.dp)
-                } else {
-                    Box(
-                        modifier = Modifier.size(48.dp).background(StitchMist),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Default.PhotoCamera, contentDescription = null, tint = StitchInk)
-                    }
-                }
-                Column {
-                    Text(label, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    Text(
-                        if (photoUri.isNotBlank()) "Photo selected" else "Tap Upload to choose",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (photoUri.isNotBlank()) {
-                    TextButton(onClick = { onPhotoPicked("") }) {
-                        Text("REMOVE", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-                Button(
-                    onClick = {
-                        launcher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    },
-                    shape = RectangleShape
-                ) {
-                    Text(if (photoUri.isNotBlank()) "CHANGE" else "UPLOAD", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
+    val launchCamera = {
+        val (uri, file) = PhotoStorageManager.createTempCameraUri(context)
+        pendingCameraUri = uri
+        pendingCameraFile = file
+        cameraLauncher.launch(uri)
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchCamera()
+        } else {
+            val activity = context.findActivity()
+            val canAskAgain = activity != null &&
+                ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.CAMERA)
+            if (!canAskAgain) {
+                showPermanentlyDeniedDialog = true
+            } else {
+                permissionMessage = "Camera permission denied. Showing placeholder avatar — you can still choose a photo from gallery."
             }
         }
+    }
+
+    fun requestCameraFlow() {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            launchCamera()
+        } else {
+            showCameraRationaleDialog = true
+        }
+    }
+
+    StitchCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(CircleShape)
+                            .background(StitchMist)
+                            .border(1.5.dp, StitchVermilion, CircleShape)
+                            .clickable(enabled = !isSavingPhoto) { showSourceDialog = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isSavingPhoto) {
+                            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                        } else if (photoUri.isNotBlank()) {
+                            ProfileAvatar(name = label, photoUri = photoUri, size = 64.dp)
+                        } else {
+                            Icon(Icons.Default.Person, contentDescription = "Add $label", tint = StitchInk, modifier = Modifier.size(30.dp))
+                        }
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(label, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            if (photoUri.isNotBlank()) "Photo saved" else "Tap circle to take or pick photo",
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (photoUri.isNotBlank()) {
+                        TextButton(onClick = { onPhotoPicked("") }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                            Text("REMOVE", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Button(
+                        onClick = { showSourceDialog = true },
+                        enabled = !isSavingPhoto,
+                        shape = RectangleShape,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text(if (photoUri.isNotBlank()) "CHANGE" else "ADD PHOTO", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            permissionMessage?.let { msg ->
+                Text(msg, fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+
+    if (showSourceDialog) {
+        AlertDialog(
+            onDismissRequest = { showSourceDialog = false },
+            shape = RectangleShape,
+            title = { Text("Profile Photo") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            showSourceDialog = false
+                            permissionMessage = null
+                            requestCameraFlow()
+                        },
+                        shape = RectangleShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Take photo")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showSourceDialog = false
+                            permissionMessage = null
+                            galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        shape = RectangleShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Choose from gallery")
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showSourceDialog = false }) { Text("CANCEL") }
+            }
+        )
+    }
+
+    if (showCameraRationaleDialog) {
+        AlertDialog(
+            onDismissRequest = { showCameraRationaleDialog = false },
+            shape = RectangleShape,
+            title = { Text("Camera Permission Needed") },
+            text = {
+                Text("Vault uses your camera only when you choose 'Take photo' for a customer or partner profile. You can also choose an existing image from your gallery without camera access.")
+            },
+            confirmButton = {
+                Button(
+                    shape = RectangleShape,
+                    onClick = {
+                        showCameraRationaleDialog = false
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    }
+                ) { Text("CONTINUE") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCameraRationaleDialog = false }) { Text("CANCEL") }
+            }
+        )
+    }
+
+    if (showPermanentlyDeniedDialog) {
+        AlertDialog(
+            onDismissRequest = { showPermanentlyDeniedDialog = false },
+            shape = RectangleShape,
+            title = { Text("Camera Permission Disabled") },
+            text = {
+                Text("Camera access was permanently denied. Open App Settings to enable Camera permission, or use 'Choose from gallery' instead.")
+            },
+            confirmButton = {
+                Button(
+                    shape = RectangleShape,
+                    onClick = {
+                        showPermanentlyDeniedDialog = false
+                        openAppSettings(context)
+                    }
+                ) { Text("OPEN SETTINGS") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPermanentlyDeniedDialog = false }) { Text("CLOSE") }
+            }
+        )
     }
 }

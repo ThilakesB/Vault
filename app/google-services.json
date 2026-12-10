@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "333625335449",
+    "project_id": "vault-2da66",
+    "storage_bucket": "vault-2da66.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:333625335449:android:d26f8a0d2c06f8064fe208",
+        "android_client_info": {
+          "package_name": "com.example.vault"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBtuxgflDaoLg-2RZncElxS9QuSCy_vMR8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

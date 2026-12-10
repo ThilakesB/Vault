@@ -121,15 +121,18 @@ fun CustomerListScreen(
 
                 StitchCard(Modifier.fillMaxWidth().clickable { onOpenCustomer(cust.id) }) {
                     Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(cust.name, fontSize = 18.sp, fontWeight = FontWeight.Medium)
-                            PhoneClickRow(label = cust.name, phoneNumber = cust.phone)
-                            Text(
-                                text = if (hasOverdue) "OVERDUE · VIA ${partnerName.uppercase()}" else "VIA ${partnerName.uppercase()}",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (hasOverdue) StatusRed else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            ProfileAvatar(name = cust.name, photoUri = cust.photoUri, size = 44.dp)
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(cust.name, fontSize = 18.sp, fontWeight = FontWeight.Medium)
+                                PhoneClickRow(label = cust.name, phoneNumber = cust.phone)
+                                Text(
+                                    text = if (hasOverdue) "OVERDUE · VIA ${partnerName.uppercase()}" else "VIA ${partnerName.uppercase()}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (hasOverdue) StatusRed else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("${MoneyFormatter.formatPaise(outstanding)} →", fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -261,9 +264,7 @@ fun CustomerProfileScreen(
             // Header
             item {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.size(52.dp).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
-                        Text(initials, color = MaterialTheme.colorScheme.onPrimary, fontSize = 22.sp, fontWeight = FontWeight.Medium)
-                    }
+                    ProfileAvatar(name = customer.name, photoUri = customer.photoUri, size = 52.dp)
                     Column {
                         Text(customer.name, fontSize = 24.sp, fontWeight = FontWeight.Medium)
                         Text(customer.address.ifBlank { "No address" }, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -425,6 +426,7 @@ fun AddEditCustomerScreen(
     var address by remember { mutableStateOf(existing?.address ?: "") }
     var guarantorName by remember { mutableStateOf(existing?.guarantorName ?: "") }
     var guarantorPhone by remember { mutableStateOf(existing?.guarantorPhone ?: "") }
+    var photoUri by remember { mutableStateOf(existing?.photoUri ?: "") }
     var error by remember { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -439,6 +441,13 @@ fun AddEditCustomerScreen(
                 StitchPageHeader(
                     eyebrow = "BORROWER RECORD",
                     title = if (existing == null) "Add Customer" else "Edit Customer"
+                )
+            }
+            item {
+                PhotoPickerRow(
+                    label = "Customer Photo",
+                    photoUri = photoUri,
+                    onPhotoPicked = { photoUri = it }
                 )
             }
             item {
@@ -500,10 +509,10 @@ fun AddEditCustomerScreen(
                         } else if (name.isBlank() || phone.isBlank()) {
                             error = "Customer name and phone number are required."
                         } else if (existing == null) {
-                            VaultRepository.addCustomer(selectedPartnerId, name, phone, address, guarantorName, guarantorPhone)
+                            VaultRepository.addCustomer(selectedPartnerId, name, phone, address, guarantorName, guarantorPhone, photoUri)
                             onSaved()
                         } else {
-                            VaultRepository.updateCustomer(existing.id, selectedPartnerId, name, phone, address, guarantorName, guarantorPhone)
+                            VaultRepository.updateCustomer(existing.id, selectedPartnerId, name, phone, address, guarantorName, guarantorPhone, photoUri)
                             onSaved()
                         }
                     },

@@ -41,6 +41,14 @@ object VaultRepository {
 
     var currentUserEmail: String = "owner@vaultfinance.in"
 
+    internal fun replacePartnersFromRemote(list: List<Partner>) { _partners.value = list }
+    internal fun replacePartnerTransactionsFromRemote(list: List<PartnerTransaction>) { _partnerTransactions.value = list }
+    internal fun replaceCustomersFromRemote(list: List<Customer>) { _customers.value = list }
+    internal fun replaceLoansFromRemote(list: List<Loan>) { _loans.value = list }
+    internal fun replaceInstallmentsFromRemote(list: List<Installment>) { _installments.value = list }
+    internal fun replacePaymentsFromRemote(list: List<Payment>) { _payments.value = list }
+    internal fun replaceAuditLogsFromRemote(list: List<AuditLogEntry>) { _auditLogs.value = list }
+
     fun getDashboardSummary(): DashboardSummary {
         val partnerSummaries = getPartnerSummaries()
         val totalPool = partnerSummaries.sumOf { it.holdingPaise }
@@ -146,7 +154,8 @@ object VaultRepository {
         address: String,
         joinedOn: String = "2026-12-09",
         notes: String = "",
-        initialContributionPaise: Long = 0L
+        initialContributionPaise: Long = 0L,
+        photoUri: String = ""
     ): Partner {
         val id = "p-${UUID.randomUUID().toString().take(8)}"
         val partner = Partner(
@@ -156,9 +165,12 @@ object VaultRepository {
             address = address.trim(),
             joinedOn = joinedOn.ifBlank { "2026-12-09" },
             active = true,
-            notes = notes.trim()
+            notes = notes.trim(),
+            photoUri = photoUri.trim()
         )
         _partners.value = _partners.value + partner
+        FirebaseSync.savePartner(partner)
+        FirebaseSync.logEvent("partner_created")
         logAudit("partner", id, "create", null, "name=${partner.name}")
 
         if (initialContributionPaise > 0L) {
@@ -179,7 +191,8 @@ object VaultRepository {
         phone: String,
         address: String,
         joinedOn: String,
-        notes: String
+        notes: String,
+        photoUri: String? = null
     ): Result<Unit> {
         val existing = _partners.value.find { it.id == partnerId }
             ?: return Result.failure(IllegalArgumentException("Partner not found"))
@@ -188,9 +201,11 @@ object VaultRepository {
             phone = phone.trim(),
             address = address.trim(),
             joinedOn = joinedOn.ifBlank { existing.joinedOn },
-            notes = notes.trim()
+            notes = notes.trim(),
+            photoUri = photoUri?.trim() ?: existing.photoUri
         )
         _partners.value = _partners.value.map { if (it.id == partnerId) updated else it }
+        FirebaseSync.savePartner(updated)
         logAudit("partner", partnerId, "update", "name=${existing.name},phone=${existing.phone}", "name=${updated.name},phone=${updated.phone}")
         return Result.success(Unit)
     }
@@ -205,6 +220,7 @@ object VaultRepository {
             return Result.failure(IllegalArgumentException("Cannot delete partner with active loans. Close active loans first."))
         }
         _partners.value = _partners.value.filterNot { it.id == partnerId }
+        FirebaseSync.deletePartner(partnerId)
         logAudit("partner", partnerId, "delete", "name=${existing.name}", "deleted")
         return Result.success(Unit)
     }
@@ -233,6 +249,8 @@ object VaultRepository {
         val txId = "ptx-${UUID.randomUUID().toString().take(8)}"
         val tx = PartnerTransaction(txId, partnerId, type, amountPaise, date, note.trim())
         _partnerTransactions.value = listOf(tx) + _partnerTransactions.value
+        FirebaseSync.savePartnerTransaction(tx)
+        FirebaseSync.logEvent("partner_tx_recorded", "type" to type.name)
         logAudit("partner_transaction", txId, "create", null, "type=$type,amount=$amountPaise")
         return Result.success(Unit)
     }
@@ -251,6 +269,7 @@ object VaultRepository {
             }
         }
         _partnerTransactions.value = _partnerTransactions.value.filterNot { it.id == txId }
+        FirebaseSync.deletePartnerTransaction(txId)
         logAudit("partner_transaction", txId, "delete", "type=${tx.type},amount=${tx.amountPaise}", "deleted")
         return Result.success(Unit)
     }
@@ -267,7 +286,8 @@ object VaultRepository {
         phone: String,
         address: String,
         guarantorName: String,
-        guarantorPhone: String
+        guarantorPhone: String,
+        photoUri: String = ""
     ): Customer {
         val id = "c-${UUID.randomUUID().toString().take(8)}"
         val customer = Customer(
@@ -278,9 +298,12 @@ object VaultRepository {
             address = address.trim(),
             guarantorName = guarantorName.trim(),
             guarantorPhone = guarantorPhone.trim(),
-            archived = false
+            archived = false,
+            photoUri = photoUri.trim()
         )
         _customers.value = _customers.value + customer
+        FirebaseSync.saveCustomer(customer)
+        FirebaseSync.logEvent("customer_created")
         logAudit("customer", id, "create", null, "partner=$partnerId,name=${customer.name},guarantor=${customer.guarantorName}")
         return customer
     }
@@ -292,7 +315,8 @@ object VaultRepository {
         phone: String,
         address: String,
         guarantorName: String,
-        guarantorPhone: String
+        guarantorPhone: String,
+        photoUri: String? = null
     ): Result<Unit> {
         val existing = _customers.value.find { it.id == customerId }
             ?: return Result.failure(IllegalArgumentException("Customer not found"))
@@ -302,9 +326,11 @@ object VaultRepository {
             phone = phone.trim(),
             address = address.trim(),
             guarantorName = guarantorName.trim(),
-            guarantorPhone = guarantorPhone.trim()
+            guarantorPhone = guarantorPhone.trim(),
+            photoUri = photoUri?.trim() ?: existing.photoUri
         )
         _customers.value = _customers.value.map { if (it.id == customerId) updated else it }
+        FirebaseSync.saveCustomer(updated)
         logAudit("customer", customerId, "update", "name=${existing.name}", "partner=${updated.partnerId},name=${updated.name},guarantor=${updated.guarantorName}")
         return Result.success(Unit)
     }
@@ -316,6 +342,7 @@ object VaultRepository {
             return Result.failure(IllegalArgumentException("Customer has loan history. Archive the customer to retain its records."))
         }
         _customers.value = _customers.value.filterNot { it.id == customerId }
+        FirebaseSync.deleteCustomer(customerId)
         logAudit("customer", customerId, "delete", "name=${existing.name}", "deleted")
         return Result.success(Unit)
     }
@@ -324,9 +351,11 @@ object VaultRepository {
         val existing = _customers.value.find { it.id == customerId }
             ?: return Result.failure(IllegalArgumentException("Customer not found"))
         if (existing.archived) return Result.success(Unit)
+        val updated = existing.copy(archived = true)
         _customers.value = _customers.value.map {
-            if (it.id == customerId) it.copy(archived = true) else it
+            if (it.id == customerId) updated else it
         }
+        FirebaseSync.saveCustomer(updated)
         logAudit("customer", customerId, "archive", "name=${existing.name}", "archived")
         return Result.success(Unit)
     }
@@ -335,9 +364,11 @@ object VaultRepository {
         val existing = _customers.value.find { it.id == customerId }
             ?: return Result.failure(IllegalArgumentException("Customer not found"))
         if (!existing.archived) return Result.success(Unit)
+        val updated = existing.copy(archived = false)
         _customers.value = _customers.value.map {
-            if (it.id == customerId) it.copy(archived = false) else it
+            if (it.id == customerId) updated else it
         }
+        FirebaseSync.saveCustomer(updated)
         logAudit("customer", customerId, "restore", "name=${existing.name}", "active")
         return Result.success(Unit)
     }
@@ -444,6 +475,9 @@ object VaultRepository {
             )
         }
         _installments.value = _installments.value + schedule
+        FirebaseSync.saveLoan(loan)
+        schedule.forEach { FirebaseSync.saveInstallment(it) }
+        FirebaseSync.logEvent("loan_created", "repayment_type" to repaymentType.name)
         logAudit("loan", loanId, "create", null, "principal=$principalPaise,partners=${funding.size}")
         return Result.success(loan)
     }
@@ -487,7 +521,11 @@ object VaultRepository {
                 interestDuePaise = s.interestDuePaise
             )
         }
+        val oldInstIds = _installments.value.filter { it.loanId == loanId }.map { it.id }
         _installments.value = _installments.value.filterNot { it.loanId == loanId } + newSchedule
+        FirebaseSync.saveLoan(updated)
+        oldInstIds.forEach { FirebaseSync.deleteInstallment(it) }
+        newSchedule.forEach { FirebaseSync.saveInstallment(it) }
         logAudit("loan", loanId, "update", "rate=${existing.ratePercentMonthly},tenure=${existing.tenureMonths}", "rate=$ratePercentMonthly,tenure=$tenureMonths")
         return Result.success(Unit)
     }
@@ -502,7 +540,10 @@ object VaultRepository {
                 IllegalArgumentException("Cannot close loan: ${MoneyFormatter.formatPaise(totalRemaining)} still unpaid across ${unpaid.size} installment(s).")
             )
         }
-        _loans.value = _loans.value.map { if (it.id == loanId) it.copy(status = LoanStatus.CLOSED) else it }
+        val closed = loan.copy(status = LoanStatus.CLOSED)
+        _loans.value = _loans.value.map { if (it.id == loanId) closed else it }
+        FirebaseSync.saveLoan(closed)
+        FirebaseSync.logEvent("loan_closed")
         logAudit("loan", loanId, "update", "status=${loan.status}", "status=CLOSED")
         return Result.success(Unit)
     }
@@ -517,6 +558,8 @@ object VaultRepository {
         }
         _installments.value = _installments.value.filterNot { it.loanId == loanId }
         _loans.value = _loans.value.filterNot { it.id == loanId }
+        loanInstIds.forEach { FirebaseSync.deleteInstallment(it) }
+        FirebaseSync.deleteLoan(loanId)
         logAudit("loan", loanId, "delete", "principal=${loan.principalPaise}", "deleted")
         return Result.success(Unit)
     }
@@ -545,9 +588,13 @@ object VaultRepository {
 
         val newPaid = inst.paidPaise + amountPaise
         val newStatus = if (newPaid >= inst.totalDuePaise) InstallmentStatus.PAID else InstallmentStatus.PARTIAL
+        val updatedInst = inst.copy(paidPaise = newPaid, status = newStatus)
         _installments.value = _installments.value.map {
-            if (it.id == installmentId) it.copy(paidPaise = newPaid, status = newStatus) else it
+            if (it.id == installmentId) updatedInst else it
         }
+        FirebaseSync.savePayment(payment)
+        FirebaseSync.saveInstallment(updatedInst)
+        FirebaseSync.logEvent("payment_recorded", "mode" to mode.name)
         logAudit("payment", payId, "create", null, "amount=$amountPaise,mode=$mode")
         return Result.success(payment)
     }
@@ -556,17 +603,35 @@ object VaultRepository {
         val payment = _payments.value.find { it.id == paymentId } ?: return
         if (payment.reversed) return
 
+        val reversedPay = payment.copy(reversed = true)
         _payments.value = _payments.value.map {
-            if (it.id == paymentId) it.copy(reversed = true) else it
+            if (it.id == paymentId) reversedPay else it
         }
+        var updatedInst: Installment? = null
         _installments.value = _installments.value.map { inst ->
             if (inst.id == payment.installmentId) {
                 val newPaid = (inst.paidPaise - payment.amountPaise).coerceAtLeast(0L)
                 val newStatus = if (newPaid == 0L) InstallmentStatus.PENDING else InstallmentStatus.PARTIAL
-                inst.copy(paidPaise = newPaid, status = newStatus)
+                inst.copy(paidPaise = newPaid, status = newStatus).also { updatedInst = it }
             } else inst
         }
+        FirebaseSync.savePayment(reversedPay)
+        updatedInst?.let { FirebaseSync.saveInstallment(it) }
+        FirebaseSync.logEvent("payment_reversed")
         logAudit("payment", paymentId, "reverse", "reversed=false", "reversed=true")
+    }
+
+    fun pushAllLocalDataToFirebase(onComplete: (Boolean, String) -> Unit = { _, _ -> }) {
+        FirebaseSync.pushAllToCloud(
+            partners = _partners.value,
+            transactions = _partnerTransactions.value,
+            customers = _customers.value,
+            loans = _loans.value,
+            installments = _installments.value,
+            payments = _payments.value,
+            auditLogs = _auditLogs.value,
+            onComplete = onComplete
+        )
     }
 
     fun exportBackupJson(): String {
@@ -594,6 +659,7 @@ object VaultRepository {
             timestamp = "2026-12-09 17:15"
         )
         _auditLogs.value = listOf(entry) + _auditLogs.value
+        FirebaseSync.saveAuditLog(entry)
     }
 
     private fun interestPaidByInstallment(

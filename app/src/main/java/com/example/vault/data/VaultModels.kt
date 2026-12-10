@@ -13,7 +13,8 @@ data class Partner(
     val address: String = "",
     val joinedOn: String,
     val active: Boolean = true,
-    val notes: String = ""
+    val notes: String = "",
+    val photoUri: String = ""
 )
 
 data class PartnerTransaction(
@@ -33,7 +34,8 @@ data class Customer(
     val address: String = "",
     val guarantorName: String = "",
     val guarantorPhone: String = "",
-    val archived: Boolean = false
+    val archived: Boolean = false,
+    val photoUri: String = ""
 )
 
 data class LoanFunding(

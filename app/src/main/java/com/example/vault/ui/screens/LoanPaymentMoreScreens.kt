@@ -808,6 +808,7 @@ fun MoreScreen(
     var biometricEnabled by remember { mutableStateOf(securityStore.isBiometricEnabled()) }
     var showChangePinDialog by remember { mutableStateOf(false) }
     var securityMessage by remember { mutableStateOf<String?>(null) }
+    var firebaseSyncStatus by remember { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         StitchTopBar(onLockClick = onLockClick)
@@ -838,7 +839,20 @@ fun MoreScreen(
                             Text("Lock Vault →", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = StitchInk, modifier = Modifier.padding(16.dp))
                         }
                     }
+                    StitchCard(
+                        Modifier.fillMaxWidth().clickable {
+                            VaultRepository.pushAllLocalDataToFirebase { _, msg ->
+                                firebaseSyncStatus = msg
+                            }
+                        }
+                    ) {
+                        Text("Push All Data to Firebase (vault-2da66) →", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = StatusGreen, modifier = Modifier.padding(16.dp))
+                    }
                 }
+            }
+
+            firebaseSyncStatus?.let { msg ->
+                item { Text(msg, color = StatusGreen, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
             }
 
             item {

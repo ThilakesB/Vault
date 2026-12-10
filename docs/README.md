@@ -15,6 +15,7 @@ This directory contains the complete, build-ready documentation suite for **Vaul
 
 | # | Document | Purpose |
 |---|---|---|
+| 0 | [Architecture.md](./Architecture.md) | Architecture currently implemented in the Android app, including startup, local unlock, screen navigation, and data flow |
 | 1 | [01-BRD.md](./01-BRD.md) | Business Requirements Document: vision, scope, objectives, stakeholders, requirements, constraints, glossary |
 | 2 | [02-SRS.md](./02-SRS.md) | Software Requirements Specification: Phase 1 MVP & Phases 2–4 functional/non-functional requirements & acceptance criteria |
 | 3 | [03-Business-Rules-and-Formulas.md](./03-Business-Rules-and-Formulas.md) | Exact formulas for share %, available balance, simple interest, profit split, rating score, and payment allocation |

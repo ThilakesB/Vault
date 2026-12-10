@@ -112,12 +112,11 @@ fun PartnerListScreen(
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Box(
-                                    modifier = Modifier.size(44.dp).background(MaterialTheme.colorScheme.primary),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(initials, color = MaterialTheme.colorScheme.onPrimary, fontSize = 18.sp, fontWeight = FontWeight.Medium)
-                                }
+                                ProfileAvatar(
+                                    name = item.partner.name,
+                                    photoUri = item.partner.photoUri,
+                                    size = 44.dp
+                                )
                                 Column {
                                     Text(item.partner.name, fontSize = 18.sp, fontWeight = FontWeight.Medium)
                                     val sub = if (item.overduePaise > 0L)
@@ -213,9 +212,11 @@ fun PartnerProfileScreen(
             item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Box(Modifier.size(52.dp).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
-                            Text(initials, color = MaterialTheme.colorScheme.onPrimary, fontSize = 22.sp, fontWeight = FontWeight.Medium)
-                        }
+                        ProfileAvatar(
+                            name = summary.partner.name,
+                            photoUri = summary.partner.photoUri,
+                            size = 52.dp
+                        )
                         Column {
                             Text(summary.partner.name, fontSize = 24.sp, fontWeight = FontWeight.Medium)
                             Text("JOINED ${summary.partner.joinedOn}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -466,6 +467,7 @@ fun AddEditPartnerScreen(
     var joinedOn by remember { mutableStateOf(existing?.joinedOn ?: "2026-12-09") }
     var openingRupees by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf(existing?.notes ?: "") }
+    var photoUri by remember { mutableStateOf(existing?.photoUri ?: "") }
     var error by remember { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -480,6 +482,13 @@ fun AddEditPartnerScreen(
                 StitchPageHeader(
                     eyebrow = "POOL MEMBER",
                     title = if (existing == null) "Add Partner" else "Edit Partner"
+                )
+            }
+            item {
+                PhotoPickerRow(
+                    label = "Partner Photo",
+                    photoUri = photoUri,
+                    onPhotoPicked = { photoUri = it }
                 )
             }
             item { OutlinedTextField(value = name, onValueChange = { name = it; error = null }, label = { Text("FULL NAME *") }, modifier = Modifier.fillMaxWidth(), shape = RectangleShape) }
@@ -502,10 +511,10 @@ fun AddEditPartnerScreen(
                             error = "Name and phone number are required."
                         } else if (existing == null) {
                             val paise = MoneyFormatter.rupeesToPaise(openingRupees.toLongOrNull() ?: 0L)
-                            VaultRepository.addPartner(name, phone, address, joinedOn, notes, paise)
+                            VaultRepository.addPartner(name, phone, address, joinedOn, notes, paise, photoUri)
                             onSaved()
                         } else {
-                            VaultRepository.updatePartner(existing.id, name, phone, address, joinedOn, notes)
+                            VaultRepository.updatePartner(existing.id, name, phone, address, joinedOn, notes, photoUri)
                             onSaved()
                         }
                     },

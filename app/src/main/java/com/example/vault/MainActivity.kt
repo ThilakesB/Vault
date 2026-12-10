@@ -2,6 +2,7 @@ package com.example.vault
 
 import android.os.Bundle
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
@@ -13,6 +14,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.vault.data.FirebaseSync
 import com.example.vault.data.VaultRepository
 import com.example.vault.security.AutoLockPolicy
 import com.example.vault.security.VaultSecurityStore
@@ -42,6 +44,7 @@ class MainActivity : FragmentActivity() {
             WindowManager.LayoutParams.FLAG_SECURE
         )
         enableEdgeToEdge()
+        FirebaseSync.initialize(applicationContext)
         val securityStore = VaultSecurityStore(this)
 
         setContent {
@@ -103,6 +106,14 @@ fun VaultMainApp(
 
     fun push(route: VaultRoute) { backStack.add(route) }
     fun pop() { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) }
+
+    BackHandler(enabled = backStack.size > 1 || selectedTab != 0) {
+        if (backStack.size > 1) {
+            pop()
+        } else {
+            selectedTab = 0
+        }
+    }
 
     Scaffold(
         bottomBar = {

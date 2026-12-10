@@ -2,9 +2,15 @@ package com.example.vault.ui.components
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -13,17 +19,23 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
@@ -31,6 +43,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
 import com.example.vault.domain.MoneyFormatter
 import com.example.vault.domain.PartnerShareSlice
 import com.example.vault.ui.theme.StatusAmber
@@ -443,5 +460,140 @@ fun PhoneClickRow(
             fontWeight = FontWeight.Medium,
             color = if (phoneNumber.isNotBlank()) StitchVermilion else MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+}
+
+private fun savePickedPhotoToInternalStorage(context: Context, uri: Uri): String? {
+    return runCatching {
+        val photosDir = File(context.filesDir, "photos").apply { mkdirs() }
+        val outFile = File(photosDir, "${UUID.randomUUID()}.jpg")
+        val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream)
+        } ?: return null
+        val maxSide = 512
+        val scale = minOf(maxSide.toFloat() / decoded.width, maxSide.toFloat() / decoded.height, 1f)
+        val scaled = if (scale < 1f) {
+            Bitmap.createScaledBitmap(decoded, (decoded.width * scale).toInt().coerceAtLeast(1), (decoded.height * scale).toInt().coerceAtLeast(1), true)
+        } else {
+            decoded
+        }
+        FileOutputStream(outFile).use { out ->
+            scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        }
+        outFile.absolutePath
+    }.getOrNull()
+}
+
+@Composable
+fun ProfileAvatar(
+    name: String,
+    photoUri: String,
+    size: Dp = 44.dp
+) {
+    val context = LocalContext.current
+    val imageBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = photoUri) {
+        value = if (photoUri.isBlank()) null else withContext(Dispatchers.IO) {
+            runCatching {
+                val file = File(photoUri)
+                if (file.exists()) {
+                    BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+                } else {
+                    context.contentResolver.openInputStream(Uri.parse(photoUri))?.use {
+                        BitmapFactory.decodeStream(it)?.asImageBitmap()
+                    }
+                }
+            }.getOrNull()
+        }
+    }
+
+    val initials = name.split(" ")
+        .mapNotNull { it.firstOrNull()?.uppercaseChar() }
+        .take(2)
+        .joinToString("")
+        .ifBlank { "?" }
+
+    val loaded = imageBitmap
+    if (loaded != null) {
+        Image(
+            bitmap = loaded,
+            contentDescription = "$name photo",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(size)
+        )
+    } else {
+        Box(
+            modifier = Modifier.size(size).background(MaterialTheme.colorScheme.primary),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = initials,
+                color = MaterialTheme.colorScheme.onPrimary,
+                fontSize = (size.value * 0.4f).sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
+    }
+}
+
+@Composable
+fun PhotoPickerRow(
+    label: String,
+    photoUri: String,
+    onPhotoPicked: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val savedPath = savePickedPhotoToInternalStorage(context, uri)
+            if (savedPath != null) {
+                onPhotoPicked(savedPath)
+            }
+        }
+    }
+
+    StitchCard(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (photoUri.isNotBlank()) {
+                    ProfileAvatar(name = label, photoUri = photoUri, size = 48.dp)
+                } else {
+                    Box(
+                        modifier = Modifier.size(48.dp).background(StitchMist),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.PhotoCamera, contentDescription = null, tint = StitchInk)
+                    }
+                }
+                Column {
+                    Text(label, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        if (photoUri.isNotBlank()) "Photo selected" else "Tap Upload to choose",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (photoUri.isNotBlank()) {
+                    TextButton(onClick = { onPhotoPicked("") }) {
+                        Text("REMOVE", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Button(
+                    onClick = {
+                        launcher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    shape = RectangleShape
+                ) {
+                    Text(if (photoUri.isNotBlank()) "CHANGE" else "UPLOAD", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
     }
 }
